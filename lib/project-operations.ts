@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { withCache, invalidateCache } from "./cache";
 
 export type TaskLevel = 'phase' | 'main' | 'sub' | 'child';
 
@@ -1300,6 +1301,7 @@ export async function saveProjectToSupabase(project: Project): Promise<{ success
       console.warn("Supabase saveProject warning:", error.message);
       return { success: false, error: error.message };
     }
+    invalidateCache('projects');
     return { success: true };
   } catch (err: any) {
     console.warn("saveProjectToSupabase error:", err);
@@ -1317,6 +1319,7 @@ export async function deleteProjectFromSupabase(id: string): Promise<{ success: 
       console.warn("Supabase deleteProject warning:", error.message);
       return { success: false, error: error.message };
     }
+    invalidateCache('projects');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -1364,41 +1367,48 @@ export async function syncProjectsToSupabase(): Promise<{ success: boolean; mess
   }
 }
 
-// ─── Fetch Projects (Automatic Sync from Supabase - Single Source of Truth) ───────
-export async function fetchProjects(): Promise<Project[]> {
-  const deletedIds = getDeletedProjectIds();
+// ─── Fetch Projects (Automatic Sync from Supabase with 2-Minute Cache) ───────
+export async function fetchProjects(forceRefresh: boolean = false): Promise<Project[]> {
+  return withCache<Project[]>(
+    'projects:all',
+    async () => {
+      const deletedIds = getDeletedProjectIds();
 
-  if (isClient()) {
-    try {
-      const { data, error } = await supabase
-        .from('projects')
-        .select('*')
-        .order('created_at', { ascending: false });
+      if (isClient()) {
+        try {
+          const { data, error } = await supabase
+            .from('projects')
+            .select('*')
+            .order('created_at', { ascending: false });
 
-      if (!error && data !== null) {
-        // If Supabase returned any projects that were deleted locally, ensure they are removed from Supabase
-        const deletedInDb = data.filter(r => deletedIds.has(r.id));
-        if (deletedInDb.length > 0) {
-          deletedInDb.forEach(r => {
-            supabase.from('projects').delete().eq('id', r.id).then(() => {});
-          });
+          if (!error && data !== null) {
+            // If Supabase returned any projects that were deleted locally, ensure they are removed from Supabase
+            const deletedInDb = data.filter(r => deletedIds.has(r.id));
+            if (deletedInDb.length > 0) {
+              deletedInDb.forEach(r => {
+                supabase.from('projects').delete().eq('id', r.id).then(() => {});
+              });
+            }
+
+            const validDbRows = data.filter(r => !deletedIds.has(r.id));
+            const dbProjects = validDbRows.map(fromDbProject);
+
+            // Update local cache directly from Supabase
+            setStoredProjects(dbProjects);
+            return dbProjects;
+          } else if (error) {
+            console.warn("Supabase projects table notice:", error.message);
+          }
+        } catch (e) {
+          console.warn("fetchProjects Supabase connection warning:", e);
         }
-
-        const validDbRows = data.filter(r => !deletedIds.has(r.id));
-        const dbProjects = validDbRows.map(fromDbProject);
-
-        // Update local cache directly from Supabase
-        setStoredProjects(dbProjects);
-        return dbProjects;
-      } else if (error) {
-        console.warn("Supabase projects table notice:", error.message);
       }
-    } catch (e) {
-      console.warn("fetchProjects Supabase connection warning:", e);
-    }
-  }
 
-  return getStoredProjects().filter(p => !deletedIds.has(p.id));
+      return getStoredProjects().filter(p => !deletedIds.has(p.id));
+    },
+    120, // Cache 2 phút (120s)
+    forceRefresh
+  );
 }
 
 // ─── Realtime Subscription for Automatic Background Sync ───────
@@ -1412,6 +1422,7 @@ export function subscribeToProjects(onUpdate: (projects: Project[]) => void): ()
         { event: '*', schema: 'public', table: 'projects' },
         async () => {
           try {
+            invalidateCache('projects');
             const { data } = await supabase
               .from('projects')
               .select('*')

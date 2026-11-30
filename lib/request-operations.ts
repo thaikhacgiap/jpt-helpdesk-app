@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { withCache, invalidateCache } from "@/lib/cache";
 
 export interface RequestTask {
   id: string;
@@ -252,34 +253,41 @@ export function setStoredRequests(requests: RequestTask[]) {
   localStorage.setItem('jpt_requests', JSON.stringify(clean));
 }
 
-// ─── Fetch requests: Supabase as single source of truth ───────
+// ─── Fetch requests: Supabase as single source of truth with 2-minute Cache ───
 
-export async function fetchRequests(): Promise<RequestTask[]> {
-  if (isClient()) {
-    try {
-      const { data, error } = await supabase
-        .from('tickets')
-        .select('*')
-        .or('ticket_id.ilike.SR-%,ticket_id.ilike.TR-%')
-        .order('created_at', { ascending: false });
+export async function fetchRequests(forceRefresh: boolean = false): Promise<RequestTask[]> {
+  return withCache<RequestTask[]>(
+    'requests:all',
+    async () => {
+      if (isClient()) {
+        try {
+          const { data, error } = await supabase
+            .from('tickets')
+            .select('*')
+            .or('ticket_id.ilike.SR-%,ticket_id.ilike.TR-%')
+            .order('created_at', { ascending: false });
 
-      if (!error && data !== null) {
-        const dbRequests = data.map(ticketRowToRequest);
+          if (!error && data !== null) {
+            const dbRequests = data.map(ticketRowToRequest);
 
-        // Mark initialized so empty table is respected
-        localStorage.setItem('jpt_requests_initialized', 'true');
-        setStoredRequests(dbRequests);
-        return dbRequests;
-      } else if (error) {
-        console.warn("Supabase fetchRequests error:", error.message);
+            // Mark initialized so empty table is respected
+            localStorage.setItem('jpt_requests_initialized', 'true');
+            setStoredRequests(dbRequests);
+            return dbRequests;
+          } else if (error) {
+            console.warn("Supabase fetchRequests error:", error.message);
+          }
+        } catch (e) {
+          console.warn("fetchRequests Supabase connection warning:", e);
+        }
       }
-    } catch (e) {
-      console.warn("fetchRequests Supabase connection warning:", e);
-    }
-  }
 
-  const deletedIds = getDeletedRequestIds();
-  return getStoredRequests().filter(r => !deletedIds.has(r.id) && !deletedIds.has(r.code));
+      const deletedIds = getDeletedRequestIds();
+      return getStoredRequests().filter(r => !deletedIds.has(r.id) && !deletedIds.has(r.code));
+    },
+    120, // Cache 2 phút (120s)
+    forceRefresh
+  );
 }
 
 export function getRequestById(id: string): RequestTask | undefined {
@@ -377,6 +385,8 @@ export async function createRequest(formData: Omit<RequestTask, 'id' | 'code'> &
     localStorage.setItem('jpt_requests_initialized', 'true');
   }
 
+  invalidateCache('requests');
+  invalidateCache('tickets');
   return newRequest;
 }
 
@@ -431,6 +441,8 @@ export async function updateRequest(id: string, updates: Partial<RequestTask>): 
     }
   }
 
+  invalidateCache('requests');
+  invalidateCache('tickets');
   return updatedItem;
 }
 
@@ -472,5 +484,7 @@ export async function deleteRequest(id: string, code?: string): Promise<boolean>
     }
   }
 
+  invalidateCache('requests');
+  invalidateCache('tickets');
   return true;
 }

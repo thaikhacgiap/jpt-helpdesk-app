@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { withCache, invalidateCache } from "./cache";
 
 export interface Contract {
   id: string;
@@ -121,52 +122,59 @@ export function isContractValid(c: Partial<Contract>): boolean {
   return true;
 }
 
-// ─── Fetch All Contracts (Uncapped with Chunked Pagination) ──
-export async function fetchContracts(): Promise<Contract[]> {
-  try {
-    const PAGE_SIZE = 1000;
-    let allData: any[] = [];
-    let from = 0;
+// ─── Fetch All Contracts (Uncapped with Chunked Pagination & 10-Minute Cache) ──
+export async function fetchContracts(forceRefresh: boolean = false): Promise<Contract[]> {
+  return withCache<Contract[]>(
+    "contracts:all",
+    async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        let allData: any[] = [];
+        let from = 0;
 
-    while (true) {
-      const { data, error } = await supabase
-        .from("contracts")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .range(from, from + PAGE_SIZE - 1);
+        while (true) {
+          const { data, error } = await supabase
+            .from("contracts")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
 
-      if (error) {
-        console.warn("Supabase fetch contracts warning:", error.message);
-        break;
+          if (error) {
+            console.warn("Supabase fetch contracts warning:", error.message);
+            break;
+          }
+
+          if (!data || data.length === 0) break;
+          allData = allData.concat(data);
+          if (data.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+
+        if (allData.length === 0 && typeof window !== "undefined") {
+          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+          if (cached) {
+            return JSON.parse(cached).map(normalizeContract);
+          }
+        }
+
+        const normalized = allData.map(normalizeContract);
+
+        if (typeof window !== "undefined" && normalized.length > 0) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+        }
+        return normalized;
+      } catch (err) {
+        console.error("fetchContracts error:", err);
+        if (typeof window !== "undefined") {
+          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+          if (cached) return JSON.parse(cached).map(normalizeContract);
+        }
+        return [];
       }
-
-      if (!data || data.length === 0) break;
-      allData = allData.concat(data);
-      if (data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-
-    if (allData.length === 0 && typeof window !== "undefined") {
-      const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cached) {
-        return JSON.parse(cached).map(normalizeContract);
-      }
-    }
-
-    const normalized = allData.map(normalizeContract);
-
-    if (typeof window !== "undefined" && normalized.length > 0) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
-    }
-    return normalized;
-  } catch (err) {
-    console.error("fetchContracts error:", err);
-    if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cached) return JSON.parse(cached).map(normalizeContract);
-    }
-    return [];
-  }
+    },
+    600, // 10 phút
+    forceRefresh
+  );
 }
 
 // ─── Fetch Contracts By Customer ──────────────────────────────
@@ -293,11 +301,13 @@ export async function createContract(
         });
         cached.unshift(newCtr);
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cached));
+        invalidateCache('contracts');
         return { success: true, data: newCtr };
       }
       return { success: false, error: error.message };
     }
 
+    invalidateCache('contracts');
     return { success: true, data: normalizeContract(data) };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi tạo hợp đồng" };
@@ -336,12 +346,14 @@ export async function updateContract(
         if (idx !== -1) {
           cached[idx] = normalizeContract({ ...cached[idx], ...payload });
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cached));
+          invalidateCache('contracts');
           return { success: true, data: cached[idx] };
         }
       }
       return { success: false, error: error.message };
     }
 
+    invalidateCache('contracts');
     return { success: true, data: normalizeContract(data) };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi cập nhật hợp đồng" };
@@ -361,11 +373,13 @@ export async function deleteContract(id: string): Promise<{ success: boolean; er
         const cached: Contract[] = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY) || "[]");
         const filtered = cached.filter(c => c.id !== id);
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(filtered));
+        invalidateCache('contracts');
         return { success: true };
       }
       return { success: false, error: error.message };
     }
 
+    invalidateCache('contracts');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi xóa hợp đồng" };
@@ -416,6 +430,7 @@ export async function upsertContractFromImport(
         .eq("id", existingId);
 
       if (error) return { success: false, error: error.message };
+      invalidateCache('contracts');
       return { success: true, action: "updated" };
     } else {
       const { error } = await supabase
@@ -426,6 +441,7 @@ export async function upsertContractFromImport(
         }]);
 
       if (error) return { success: false, error: error.message };
+      invalidateCache('contracts');
       return { success: true, action: "created" };
     }
   } catch (err: any) {

@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { withCache, invalidateCache } from "./cache";
 
 export interface Opportunity {
   id: string;
@@ -22,48 +23,55 @@ export interface Opportunity {
 
 const LOCAL_STORAGE_KEY = "jpt_helpdesk_opportunities_cache";
 
-// ─── Fetch All Opportunities (Uncapped with Chunked Pagination) ──
-export async function fetchOpportunities(): Promise<Opportunity[]> {
-  try {
-    const PAGE_SIZE = 1000;
-    let allData: Opportunity[] = [];
-    let from = 0;
+// ─── Fetch All Opportunities (Uncapped with Chunked Pagination & 10-Minute Cache) ──
+export async function fetchOpportunities(forceRefresh: boolean = false): Promise<Opportunity[]> {
+  return withCache<Opportunity[]>(
+    "opportunities:all",
+    async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        let allData: Opportunity[] = [];
+        let from = 0;
 
-    while (true) {
-      const { data, error } = await supabase
-        .from("opportunities")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .range(from, from + PAGE_SIZE - 1);
+        while (true) {
+          const { data, error } = await supabase
+            .from("opportunities")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
 
-      if (error) {
-        console.warn("Supabase fetch opportunities warning:", error.message);
-        break;
+          if (error) {
+            console.warn("Supabase fetch opportunities warning:", error.message);
+            break;
+          }
+
+          if (!data || data.length === 0) break;
+          allData = allData.concat(data);
+          if (data.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+
+        if (allData.length === 0 && typeof window !== "undefined") {
+          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+          if (cached) return JSON.parse(cached);
+        }
+
+        if (typeof window !== "undefined" && allData.length > 0) {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(allData));
+        }
+        return allData;
+      } catch (err) {
+        console.error("fetchOpportunities error:", err);
+        if (typeof window !== "undefined") {
+          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+          if (cached) return JSON.parse(cached);
+        }
+        return [];
       }
-
-      if (!data || data.length === 0) break;
-      allData = allData.concat(data);
-      if (data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-
-    if (allData.length === 0 && typeof window !== "undefined") {
-      const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cached) return JSON.parse(cached);
-    }
-
-    if (typeof window !== "undefined" && allData.length > 0) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(allData));
-    }
-    return allData;
-  } catch (err) {
-    console.error("fetchOpportunities error:", err);
-    if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cached) return JSON.parse(cached);
-    }
-    return [];
-  }
+    },
+    600, // 10 phút
+    forceRefresh
+  );
 }
 
 // ─── Fetch Opportunities By Customer ─────────────────────────
@@ -175,11 +183,13 @@ export async function createOpportunity(
         };
         cached.unshift(newOpp);
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cached));
+        invalidateCache('opportunities');
         return { success: true, data: newOpp };
       }
       return { success: false, error: error.message };
     }
 
+    invalidateCache('opportunities');
     return { success: true, data };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi tạo cơ hội mới." };
@@ -209,12 +219,14 @@ export async function updateOpportunity(
         if (idx >= 0) {
           cached[idx] = { ...cached[idx], ...payload };
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cached));
+          invalidateCache('opportunities');
           return { success: true };
         }
       }
       return { success: false, error: error.message };
     }
 
+    invalidateCache('opportunities');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi cập nhật cơ hội." };
@@ -251,6 +263,7 @@ export async function upsertOpportunityFromImport(
         .eq("id", existing.id);
 
       if (error) return { success: false, error: error.message };
+      invalidateCache('opportunities');
       return { success: true, action: "updated" };
     } else {
       const { error } = await supabase
@@ -263,6 +276,7 @@ export async function upsertOpportunityFromImport(
         }]);
 
       if (error) return { success: false, error: error.message };
+      invalidateCache('opportunities');
       return { success: true, action: "created" };
     }
   } catch (err: any) {

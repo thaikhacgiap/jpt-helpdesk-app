@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { withCache, invalidateCache } from '@/lib/cache'
 
 export interface Customer {
   id: string
@@ -117,6 +118,7 @@ export async function upsertCustomerFromImport(item: {
         .eq('id', existing.id)
 
       if (error) return { success: false, action: 'updated', error: error.message }
+      invalidateCache('customers')
       return { success: true, action: 'updated' }
     } else {
       // Insert new record with auto-generated system_code
@@ -138,6 +140,7 @@ export async function upsertCustomerFromImport(item: {
         }])
 
       if (error) return { success: false, action: 'created', error: error.message }
+      invalidateCache('customers')
       return { success: true, action: 'created' }
     }
   } catch (error: any) {
@@ -183,6 +186,7 @@ export async function createCustomer(formData: any): Promise<{ success: boolean;
       return { success: false, error: error.message }
     }
 
+    invalidateCache('customers')
     return { success: true, customerId: code }
   } catch (error) {
     console.error('Error creating customer:', error)
@@ -190,36 +194,43 @@ export async function createCustomer(formData: any): Promise<{ success: boolean;
   }
 }
 
-// Fetch all customers (Uncapped with Chunked Pagination)
-export async function fetchCustomers(): Promise<Customer[]> {
-  try {
-    const PAGE_SIZE = 1000;
-    let allData: Customer[] = [];
-    let from = 0;
+// Fetch all customers (Uncapped with Chunked Pagination and 10-minute In-Memory Cache)
+export async function fetchCustomers(forceRefresh: boolean = false): Promise<Customer[]> {
+  return withCache<Customer[]>(
+    'customers:all',
+    async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        let allData: Customer[] = [];
+        let from = 0;
 
-    while (true) {
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .range(from, from + PAGE_SIZE - 1);
+        while (true) {
+          const { data, error } = await supabase
+            .from('customers')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
 
-      if (error) {
+          if (error) {
+            console.error('Error fetching customers:', error);
+            break;
+          }
+
+          if (!data || data.length === 0) break;
+          allData = allData.concat(data);
+          if (data.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+
+        return allData;
+      } catch (error) {
         console.error('Error fetching customers:', error);
-        break;
+        return [];
       }
-
-      if (!data || data.length === 0) break;
-      allData = allData.concat(data);
-      if (data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-
-    return allData;
-  } catch (error) {
-    console.error('Error fetching customers:', error);
-    return [];
-  }
+    },
+    600, // Cache 10 phút (600s)
+    forceRefresh
+  );
 }
 
 // Fetch single customer by ID or code
@@ -262,6 +273,7 @@ export async function updateCustomer(customerId: string, updates: any): Promise<
       return { success: false, error: error.message }
     }
 
+    invalidateCache('customers')
     return { success: true }
   } catch (error) {
     console.error('Error updating customer:', error)
@@ -297,6 +309,7 @@ export async function deleteCustomer(customerId: string): Promise<{ success: boo
       return { success: false, error: 'Không tìm thấy bản ghi để xóa (mã không khớp).' }
     }
 
+    invalidateCache('customers')
     return { success: true }
   } catch (error) {
     console.error('Error deleting customer:', error)

@@ -1,4 +1,5 @@
 import { supabase, Ticket, TicketUpdate } from '@/lib/supabase'
+import { withCache, invalidateCache } from '@/lib/cache'
 
 // Generate next ticket ID — format: TK-YYYYMMDD-NNN
 export async function generateNextTicketId(): Promise<string> {
@@ -146,6 +147,9 @@ export async function createTicket(formData: any): Promise<{ success: boolean; t
       return { success: false, error: error.message || String(error) }
     }
 
+    invalidateCache('tickets')
+    invalidateCache('requests')
+    invalidateCache('dashboard')
     const dbId = data?.[0]?.id || ''
     if (requestCode || insertPayload.request_code) {
       try {
@@ -524,95 +528,102 @@ export async function syncAllTicketRequestStatuses(): Promise<{ syncedCount: num
 }
 
 
-// Fetch all tickets (excluding Requests)
-export async function fetchTickets(): Promise<Ticket[]> {
-  try {
-    const { data, error } = await supabase
-      .from('tickets')
-      .select('*')
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      console.error('Error fetching tickets:', error)
-      return []
-    }
-
-    // Build map of request code -> status from all records in tickets table
-    const requestStatusMap = new Map<string, string>();
-    (data || []).forEach(t => {
-      const tid = (t.ticket_id || '').toUpperCase();
-      let status = t.tt_status || (t as any).status || 'New';
-      if (status.toLowerCase() === 'resolved') status = 'Completed';
-      if (status.toLowerCase() === 'in progress') status = 'In progress';
-      if (t.id) requestStatusMap.set(t.id, status);
-      if (tid) {
-        requestStatusMap.set(tid, status);
-        if (tid.startsWith('TH-')) requestStatusMap.set(tid.replace(/^TH-/, 'CR-'), status);
-        if (tid.startsWith('CR-')) requestStatusMap.set(tid.replace(/^CR-/, 'TH-'), status);
-      }
-    });
-
-    // Also include internal requests from localStorage if available
-    if (typeof window !== 'undefined') {
+// Fetch all tickets (excluding Requests) with 2-minute In-Memory Cache
+export async function fetchTickets(forceRefresh: boolean = false): Promise<Ticket[]> {
+  return withCache<Ticket[]>(
+    'tickets:all',
+    async () => {
       try {
-        const raw = localStorage.getItem('jpt_requests');
-        if (raw) {
-          const list = JSON.parse(raw);
-          if (Array.isArray(list)) {
-            list.forEach((r: any) => {
-              const code = (r.code || r.id || '').toUpperCase();
-              let status = r.status || 'New';
-              if (status.toLowerCase() === 'resolved') status = 'Completed';
-              if (status.toLowerCase() === 'in progress') status = 'In progress';
-              if (code) requestStatusMap.set(code, status);
-              if (r.id) requestStatusMap.set(r.id, status);
-            });
-          }
+        const { data, error } = await supabase
+          .from('tickets')
+          .select('*')
+          .order('created_at', { ascending: false })
+
+        if (error) {
+          console.error('Error fetching tickets:', error)
+          return []
         }
-      } catch {}
-    }
 
-    // Filter out customer/service requests (CR-, TH-, SR-, TR-) and maintenance plans (BTR-, or tt_type = 'Maintenance')
-    const ticketsOnly = (data || []).filter(t => {
-      const tid = (t.ticket_id || '').toUpperCase();
-      if (tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-') || tid.startsWith('BTR-')) return false;
-      if (t.tt_type === 'Maintenance' || t.tt_type?.toLowerCase() === 'maintenance') return false;
-      return true;
-    }).map(t => {
-      const reqCode = getTicketRequestCode(t);
-      // Synchronize request status with ticket status: if ticket has tt_status, request status follows ticket status
-      let reqStatus = t.tt_status || (t as any).request_status;
-      if (!reqStatus && reqCode) {
-        reqStatus = requestStatusMap.get(reqCode.toUpperCase())
-          || requestStatusMap.get((t.request_id || '').toUpperCase())
-          || '';
+        // Build map of request code -> status from all records in tickets table
+        const requestStatusMap = new Map<string, string>();
+        (data || []).forEach(t => {
+          const tid = (t.ticket_id || '').toUpperCase();
+          let status = t.tt_status || (t as any).status || 'New';
+          if (status.toLowerCase() === 'resolved') status = 'Completed';
+          if (status.toLowerCase() === 'in progress') status = 'In progress';
+          if (t.id) requestStatusMap.set(t.id, status);
+          if (tid) {
+            requestStatusMap.set(tid, status);
+            if (tid.startsWith('TH-')) requestStatusMap.set(tid.replace(/^TH-/, 'CR-'), status);
+            if (tid.startsWith('CR-')) requestStatusMap.set(tid.replace(/^CR-/, 'TH-'), status);
+          }
+        });
+
+        // Also include internal requests from localStorage if available
+        if (typeof window !== 'undefined') {
+          try {
+            const raw = localStorage.getItem('jpt_requests');
+            if (raw) {
+              const list = JSON.parse(raw);
+              if (Array.isArray(list)) {
+                list.forEach((r: any) => {
+                  const code = (r.code || r.id || '').toUpperCase();
+                  let status = r.status || 'New';
+                  if (status.toLowerCase() === 'resolved') status = 'Completed';
+                  if (status.toLowerCase() === 'in progress') status = 'In progress';
+                  if (code) requestStatusMap.set(code, status);
+                  if (r.id) requestStatusMap.set(r.id, status);
+                });
+              }
+            }
+          } catch {}
+        }
+
+        // Filter out customer/service requests (CR-, TH-, SR-, TR-) and maintenance plans (BTR-, or tt_type = 'Maintenance')
+        const ticketsOnly = (data || []).filter(t => {
+          const tid = (t.ticket_id || '').toUpperCase();
+          if (tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-') || tid.startsWith('BTR-')) return false;
+          if (t.tt_type === 'Maintenance' || t.tt_type?.toLowerCase() === 'maintenance') return false;
+          return true;
+        }).map(t => {
+          const reqCode = getTicketRequestCode(t);
+          // Synchronize request status with ticket status: if ticket has tt_status, request status follows ticket status
+          let reqStatus = t.tt_status || (t as any).request_status;
+          if (!reqStatus && reqCode) {
+            reqStatus = requestStatusMap.get(reqCode.toUpperCase())
+              || requestStatusMap.get((t.request_id || '').toUpperCase())
+              || '';
+          }
+          if (reqStatus) {
+            const sLower = reqStatus.toLowerCase();
+            if (sLower === 'resolved' || sLower === 'closed') reqStatus = 'Completed';
+            else if (sLower === 'in progress' || sLower === 'in-progress' || sLower === 'processing') reqStatus = 'In progress';
+            else if (sLower === 'on hold' || sLower === 'on-hold' || sLower === 'hold') reqStatus = 'On Hold';
+            else if (sLower === 'cancel' || sLower === 'cancelled') reqStatus = 'Cancel';
+          }
+          return {
+            ...t,
+            request_code: t.request_code || reqCode || undefined,
+            request_status: reqStatus || undefined,
+          };
+        });
+
+        // Run background sync for any out-of-sync requests in database
+        if (typeof window !== 'undefined') {
+          setTimeout(() => {
+            syncAllTicketRequestStatuses().catch(e => console.warn('Background sync error:', e));
+          }, 100);
+        }
+
+        return ticketsOnly;
+      } catch (error) {
+        console.error('Error fetching tickets:', error)
+        return []
       }
-      if (reqStatus) {
-        const sLower = reqStatus.toLowerCase();
-        if (sLower === 'resolved' || sLower === 'closed') reqStatus = 'Completed';
-        else if (sLower === 'in progress' || sLower === 'in-progress' || sLower === 'processing') reqStatus = 'In progress';
-        else if (sLower === 'on hold' || sLower === 'on-hold' || sLower === 'hold') reqStatus = 'On Hold';
-        else if (sLower === 'cancel' || sLower === 'cancelled') reqStatus = 'Cancel';
-      }
-      return {
-        ...t,
-        request_code: t.request_code || reqCode || undefined,
-        request_status: reqStatus || undefined,
-      };
-    });
-
-    // Run background sync for any out-of-sync requests in database
-    if (typeof window !== 'undefined') {
-      setTimeout(() => {
-        syncAllTicketRequestStatuses().catch(e => console.warn('Background sync error:', e));
-      }, 100);
-    }
-
-    return ticketsOnly;
-  } catch (error) {
-    console.error('Error fetching tickets:', error)
-    return []
-  }
+    },
+    120, // Cache 2 phút (120s)
+    forceRefresh
+  );
 }
 
 // Fetch single ticket by ID
@@ -709,6 +720,9 @@ export async function updateTicket(ticketId: string, updates: any): Promise<{ su
       await addTicketUpdate(ticketDbId, updates)
     }
 
+    invalidateCache('tickets')
+    invalidateCache('requests')
+    invalidateCache('dashboard')
     return { success: true }
   } catch (error) {
     console.error('Error updating ticket:', error)
@@ -804,6 +818,9 @@ export async function deleteTicket(idOrTicketId: string): Promise<{ success: boo
       return { success: false, error: error.message }
     }
 
+    invalidateCache('tickets')
+    invalidateCache('requests')
+    invalidateCache('dashboard')
     return { success: true }
   } catch (error) {
     console.error('Error deleting ticket:', error)

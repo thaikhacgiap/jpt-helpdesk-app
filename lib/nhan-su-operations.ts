@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { withCache, invalidateCache } from '@/lib/cache'
 
 export interface NhanSu {
   id: string
@@ -87,36 +88,43 @@ export async function generateNextMaNhanSu(): Promise<string> {
   return `NS-${String(max + 1).padStart(3, '0')}`
 }
 
-// Fetch all nhan su (Uncapped with Chunked Pagination)
-export async function fetchNhanSu(): Promise<NhanSu[]> {
-  try {
-    const PAGE_SIZE = 1000
-    let allData: NhanSu[] = []
-    let from = 0
+// Fetch all nhan su (Uncapped with Chunked Pagination & 10-Minute Cache)
+export async function fetchNhanSu(forceRefresh: boolean = false): Promise<NhanSu[]> {
+  return withCache<NhanSu[]>(
+    'nhan_su:all',
+    async () => {
+      try {
+        const PAGE_SIZE = 1000
+        let allData: NhanSu[] = []
+        let from = 0
 
-    while (true) {
-      const { data, error } = await supabase
-        .from('nhan_su')
-        .select('*')
-        .order('created_at', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1)
+        while (true) {
+          const { data, error } = await supabase
+            .from('nhan_su')
+            .select('*')
+            .order('created_at', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1)
 
-      if (error) {
+          if (error) {
+            console.error('Error fetching nhan_su:', error)
+            break
+          }
+
+          if (!data || data.length === 0) break
+          allData = allData.concat(data)
+          if (data.length < PAGE_SIZE) break
+          from += PAGE_SIZE
+        }
+
+        return allData
+      } catch (error) {
         console.error('Error fetching nhan_su:', error)
-        break
+        return []
       }
-
-      if (!data || data.length === 0) break
-      allData = allData.concat(data)
-      if (data.length < PAGE_SIZE) break
-      from += PAGE_SIZE
-    }
-
-    return allData
-  } catch (error) {
-    console.error('Error fetching nhan_su:', error)
-    return []
-  }
+    },
+    600, // 10 phút
+    forceRefresh
+  )
 }
 
 // Create nhan su
@@ -157,6 +165,7 @@ export async function createNhanSu(formData: {
       return { success: false, error: error.message }
     }
 
+    invalidateCache('nhan_su')
     return { success: true }
   } catch (error) {
     console.error('Error creating nhan_su:', error)
@@ -194,6 +203,7 @@ export async function updateNhanSu(id: string, updates: Partial<NhanSu>): Promis
       return { success: false, error: error.message }
     }
 
+    invalidateCache('nhan_su')
     return { success: true }
   } catch (error) {
     console.error('Error updating nhan_su:', error)
@@ -214,6 +224,7 @@ export async function deleteNhanSu(id: string): Promise<{ success: boolean; erro
       return { success: false, error: error.message }
     }
 
+    invalidateCache('nhan_su')
     return { success: true }
   } catch (error) {
     console.error('Error deleting nhan_su:', error)
@@ -283,6 +294,7 @@ export async function upsertNhanSuFromImport(
         .eq('id', existingRow.id)
 
       if (error) return { success: false, error: error.message }
+      invalidateCache('nhan_su')
       return { success: true, action: 'updated' }
     } else {
       const finalCode = ma_nhan_su || await generateNextMaNhanSu()
@@ -307,6 +319,7 @@ export async function upsertNhanSuFromImport(
         }])
 
       if (error) return { success: false, error: error.message }
+      invalidateCache('nhan_su')
       return { success: true, action: 'created' }
     }
   } catch (err: any) {
