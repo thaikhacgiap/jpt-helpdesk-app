@@ -98,4 +98,3 @@ export async function fetchDashboardData(forceRefresh: boolean = false): Promise
     forceRefresh
   )
 }
-}
