@@ -5,6 +5,7 @@ import { Search, Inbox, ChevronDown, Check, X, Loader2, Tag, ArrowUpRight } from
 import { supabase } from "@/lib/supabase";
 import { fetchRequests, RequestTask } from "@/lib/request-operations";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
+import { withCache } from "@/lib/cache";
 
 export interface RequestOption {
   id: string;
@@ -39,137 +40,144 @@ export interface RequestSearchSelectProps {
   currentRequestCode?: string;
 }
 
-export async function fetchAllAvailableRequests(): Promise<RequestOption[]> {
-  const options: RequestOption[] = [];
-  const seenCodes = new Set<string>();
-  const assignedMap = new Map<string, string>();
+export async function fetchAllAvailableRequests(forceRefresh: boolean = false): Promise<RequestOption[]> {
+  return withCache<RequestOption[]>(
+    "requests:available_options",
+    async () => {
+      const options: RequestOption[] = [];
+      const seenCodes = new Set<string>();
+      const assignedMap = new Map<string, string>();
 
-  // 1. Fetch all main tickets (TK-%) to find which requests have already been assigned to a ticket
-  try {
-    const { data: mainTickets, error: tkError } = await supabase
-      .from("tickets")
-      .select("id, ticket_id, request_code, request_id, remark, document_link")
-      .ilike("ticket_id", "TK-%");
+      // 1. Fetch all main tickets (TK-%) to find which requests have already been assigned to a ticket
+      try {
+        const { data: mainTickets, error: tkError } = await supabase
+          .from("tickets")
+          .select("id, ticket_id, request_code, request_id, remark, document_link")
+          .ilike("ticket_id", "TK-%");
 
-    if (!tkError && mainTickets) {
-      mainTickets.forEach((tk) => {
-        const rc = (tk.request_code || (tk.request_id && /^(CR|TH|SR|TR|YC)-/i.test(tk.request_id) ? tk.request_id.replace(/^TH-/, "CR-") : "") || "").trim();
-        
-        let fromRemark = "";
-        if (tk.remark) {
-          const match = tk.remark.match(/(?:Tạo từ yêu cầu|Mã yêu cầu|Yêu cầu)[:\s]+([A-Z0-9-]+)/i)
-            || tk.remark.match(/\[(?:Mã yêu cầu:\s*)?([A-Z0-9-]+)\]/i);
-          if (match && match[1] && !match[1].startsWith("TK-") && !match[1].startsWith("BTR-")) {
-            fromRemark = match[1].replace(/^TH-/, "CR-").trim();
-          }
-        }
+        if (!tkError && mainTickets) {
+          mainTickets.forEach((tk) => {
+            const rc = (tk.request_code || (tk.request_id && /^(CR|TH|SR|TR|YC)-/i.test(tk.request_id) ? tk.request_id.replace(/^TH-/, "CR-") : "") || "").trim();
+            
+            let fromRemark = "";
+            if (tk.remark) {
+              const match = tk.remark.match(/(?:Tạo từ yêu cầu|Mã yêu cầu|Yêu cầu)[:\s]+([A-Z0-9-]+)/i)
+                || tk.remark.match(/\[(?:Mã yêu cầu:\s*)?([A-Z0-9-]+)\]/i);
+              if (match && match[1] && !match[1].startsWith("TK-") && !match[1].startsWith("BTR-")) {
+                fromRemark = match[1].replace(/^TH-/, "CR-").trim();
+              }
+            }
 
-        const validCode = rc || fromRemark;
-        if (validCode) {
-          const upper = validCode.toUpperCase();
-          assignedMap.set(upper, tk.ticket_id);
-          assignedMap.set(upper.replace(/^CR-/, "TH-"), tk.ticket_id);
-          assignedMap.set(upper.replace(/^TH-/, "CR-"), tk.ticket_id);
-        }
+            const validCode = rc || fromRemark;
+            if (validCode) {
+              const upper = validCode.toUpperCase();
+              assignedMap.set(upper, tk.ticket_id);
+              assignedMap.set(upper.replace(/^CR-/, "TH-"), tk.ticket_id);
+              assignedMap.set(upper.replace(/^TH-/, "CR-"), tk.ticket_id);
+            }
 
-        if (tk.document_link && /^(CR|TH|SR|TR)-/i.test(tk.document_link)) {
-          const docUpper = tk.document_link.toUpperCase().trim();
-          assignedMap.set(docUpper, tk.ticket_id);
-          assignedMap.set(docUpper.replace(/^CR-/, "TH-"), tk.ticket_id);
-          assignedMap.set(docUpper.replace(/^TH-/, "CR-"), tk.ticket_id);
-        }
-      });
-    }
-  } catch (err) {
-    console.error("Error fetching main tickets for assigned check:", err);
-  }
-
-  // 2. Fetch from Supabase tickets (Customer portal & service requests)
-  try {
-    const { data: portalTickets, error } = await supabase
-      .from("tickets")
-      .select("id, ticket_id, title, description, customer_id, customer_name, priority, category, tt_type, tt_status, start_time, created_at, document_link")
-      .or("ticket_id.ilike.CR-%,ticket_id.ilike.TH-%,ticket_id.ilike.SR-%")
-      .order("created_at", { ascending: false });
-
-    if (!error && portalTickets) {
-      portalTickets.forEach((t) => {
-        const displayCode = t.ticket_id.replace(/^TH-/, "CR-");
-        const codeUpper = displayCode.toUpperCase();
-        const rawUpper = t.ticket_id.toUpperCase();
-
-        if (codeUpper.startsWith("TR-") || rawUpper.startsWith("TR-")) return;
-
-        // Also check if request's document_link points to a ticket (TK-)
-        if (t.document_link && t.document_link.startsWith("TK-")) {
-          assignedMap.set(codeUpper, t.document_link);
-          assignedMap.set(rawUpper, t.document_link);
-        }
-
-        const assignedTicketId = assignedMap.get(codeUpper) || assignedMap.get(rawUpper);
-        const isAssigned = Boolean(assignedTicketId);
-
-        if (!seenCodes.has(codeUpper)) {
-          seenCodes.add(codeUpper);
-          options.push({
-            id: t.id,
-            code: displayCode,
-            title: t.title || "Yêu cầu dịch vụ",
-            description: t.description,
-            customerId: t.customer_id,
-            customerName: t.customer_name,
-            priority: t.priority,
-            category: t.category,
-            ttType: t.tt_type || "Yêu cầu dịch vụ",
-            status: (t.tt_status?.toLowerCase() === "resolved" ? "Completed" : t.tt_status?.toLowerCase() === "in progress" ? "In progress" : t.tt_status) || "New",
-            startTime: t.start_time || undefined,
-            requestTime: undefined,
-            source: "customer",
-            isAssigned,
-            assignedTicketId: assignedTicketId || undefined,
+            if (tk.document_link && /^(CR|TH|SR|TR)-/i.test(tk.document_link)) {
+              const docUpper = tk.document_link.toUpperCase().trim();
+              assignedMap.set(docUpper, tk.ticket_id);
+              assignedMap.set(docUpper.replace(/^CR-/, "TH-"), tk.ticket_id);
+              assignedMap.set(docUpper.replace(/^TH-/, "CR-"), tk.ticket_id);
+            }
           });
         }
-      });
-    }
-  } catch (err) {
-    console.error("Error fetching portal requests:", err);
-  }
-
-  // 3. Fetch from LocalStorage / Internal requests
-  try {
-    const internalList = await fetchRequests();
-    internalList.forEach((r) => {
-      const code = r.code || r.id;
-      const codeUpper = code.toUpperCase();
-      // Only allow CR- and SR- (exclude TR-)
-      if (!codeUpper.startsWith("CR-") && !codeUpper.startsWith("TH-") && !codeUpper.startsWith("SR-")) {
-        return;
+      } catch (err) {
+        console.error("Error fetching main tickets for assigned check:", err);
       }
 
-      const assignedTicketId = assignedMap.get(codeUpper) || (r.linkedTicketId ? String(r.linkedTicketId) : undefined);
-      const isAssigned = Boolean(assignedTicketId);
+      // 2. Fetch from Supabase tickets (Customer portal & service requests)
+      try {
+        const { data: portalTickets, error } = await supabase
+          .from("tickets")
+          .select("id, ticket_id, title, description, customer_id, customer_name, priority, category, tt_type, tt_status, start_time, created_at, document_link")
+          .or("ticket_id.ilike.CR-%,ticket_id.ilike.TH-%,ticket_id.ilike.SR-%")
+          .order("created_at", { ascending: false });
 
-      if (!seenCodes.has(codeUpper)) {
-        seenCodes.add(codeUpper);
-        options.push({
-          id: r.id,
-          code: code,
-          title: r.title,
-          description: r.description,
-          priority: "L3(Minor)",
-          ttType: r.type,
-          status: r.status,
-          source: "internal",
-          isAssigned,
-          assignedTicketId: assignedTicketId || undefined,
+        if (!error && portalTickets) {
+          portalTickets.forEach((t) => {
+            const displayCode = t.ticket_id.replace(/^TH-/, "CR-");
+            const codeUpper = displayCode.toUpperCase();
+            const rawUpper = t.ticket_id.toUpperCase();
+
+            if (codeUpper.startsWith("TR-") || rawUpper.startsWith("TR-")) return;
+
+            // Also check if request's document_link points to a ticket (TK-)
+            if (t.document_link && t.document_link.startsWith("TK-")) {
+              assignedMap.set(codeUpper, t.document_link);
+              assignedMap.set(rawUpper, t.document_link);
+            }
+
+            const assignedTicketId = assignedMap.get(codeUpper) || assignedMap.get(rawUpper);
+            const isAssigned = Boolean(assignedTicketId);
+
+            if (!seenCodes.has(codeUpper)) {
+              seenCodes.add(codeUpper);
+              options.push({
+                id: t.id,
+                code: displayCode,
+                title: t.title || "Yêu cầu dịch vụ",
+                description: t.description,
+                customerId: t.customer_id,
+                customerName: t.customer_name,
+                priority: t.priority,
+                category: t.category,
+                ttType: t.tt_type || "Yêu cầu dịch vụ",
+                status: (t.tt_status?.toLowerCase() === "resolved" ? "Completed" : t.tt_status?.toLowerCase() === "in progress" ? "In progress" : t.tt_status) || "New",
+                startTime: t.start_time || undefined,
+                requestTime: undefined,
+                source: "customer",
+                isAssigned,
+                assignedTicketId: assignedTicketId || undefined,
+              });
+            }
+          });
+        }
+      } catch (err) {
+        console.error("Error fetching portal requests:", err);
+      }
+
+      // 3. Fetch from LocalStorage / Internal requests
+      try {
+        const internalList = await fetchRequests();
+        internalList.forEach((r) => {
+          const code = r.code || r.id;
+          const codeUpper = code.toUpperCase();
+          // Only allow CR- and SR- (exclude TR-)
+          if (!codeUpper.startsWith("CR-") && !codeUpper.startsWith("TH-") && !codeUpper.startsWith("SR-")) {
+            return;
+          }
+
+          const assignedTicketId = assignedMap.get(codeUpper) || ((r as any).linkedTicketId ? String((r as any).linkedTicketId) : undefined);
+          const isAssigned = Boolean(assignedTicketId);
+
+          if (!seenCodes.has(codeUpper)) {
+            seenCodes.add(codeUpper);
+            options.push({
+              id: r.id,
+              code: code,
+              title: r.title,
+              description: r.description,
+              priority: "L3(Minor)",
+              ttType: r.type,
+              status: r.status,
+              source: "internal",
+              isAssigned,
+              assignedTicketId: assignedTicketId || undefined,
+            });
+          }
         });
+      } catch (err) {
+        console.error("Error fetching internal requests:", err);
       }
-    });
-  } catch (err) {
-    console.error("Error fetching internal requests:", err);
-  }
 
-  return options;
+      return options;
+    },
+    120,
+    forceRefresh
+  );
 }
 
 export function RequestSearchSelect({

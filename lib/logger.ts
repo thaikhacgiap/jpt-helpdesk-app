@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { withCache, invalidateCache } from "./cache";
 
 export interface OperationLog {
   id?: string;
@@ -41,6 +42,7 @@ export async function logOperation(action: string, details?: string): Promise<bo
       console.error("Error inserting operation log:", error);
       return false;
     }
+    invalidateCache("operation_logs");
     return true;
   } catch (err) {
     console.error("Logger error:", err);
@@ -48,20 +50,28 @@ export async function logOperation(action: string, details?: string): Promise<bo
   }
 }
 
-export async function fetchOperationLogs(): Promise<OperationLog[]> {
-  try {
-    const { data, error } = await supabase
-      .from("operation_logs")
-      .select("*")
-      .order("created_at", { ascending: false });
+export async function fetchOperationLogs(forceRefresh: boolean = false): Promise<OperationLog[]> {
+  return withCache<OperationLog[]>(
+    "operation_logs:recent",
+    async () => {
+      try {
+        const { data, error } = await supabase
+          .from("operation_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(500);
 
-    if (error) {
-      console.error("Error fetching operation logs:", error);
-      return [];
-    }
-    return data || [];
-  } catch (err) {
-    console.error("Error fetching operation logs:", err);
-    return [];
-  }
+        if (error) {
+          console.error("Error fetching operation logs:", error);
+          return [];
+        }
+        return data || [];
+      } catch (err) {
+        console.error("Error fetching operation logs:", err);
+        return [];
+      }
+    },
+    60,
+    forceRefresh
+  );
 }

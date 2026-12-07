@@ -59,6 +59,7 @@ import { getCurrentUser, logout, UserSession } from "@/lib/auth-operations";
 import { fetchProjects, Project, ProjectTask } from "@/lib/project-operations";
 import NewServiceRequestModal from "@/components/portal/new-service-request-modal";
 import { supabase } from "@/lib/supabase";
+import { invalidateCache } from "@/lib/cache";
 
 const DEMO_CUSTOMER_ID = "80c26b95-f7bd-4115-a07b-72748d483ab5"; // BANK-VCB
 
@@ -314,6 +315,7 @@ export default function PortalPage() {
         "postgres_changes",
         { event: "*", schema: "public", table: "tickets", filter: `customer_id=eq.${cid}` },
         (payload) => {
+          invalidateCache("portal_tickets");
           if (payload.eventType === "UPDATE" && payload.new) {
             setTickets((prev) =>
               prev.map((t) => (t.id === (payload.new as ServiceTicket).id ? { ...t, ...(payload.new as ServiceTicket) } : t))

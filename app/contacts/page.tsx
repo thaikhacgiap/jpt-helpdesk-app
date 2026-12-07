@@ -13,6 +13,7 @@ import {
   FileSpreadsheet, RefreshCw, CheckCircle2
 } from "lucide-react";
 import { fetchContacts, Contact } from "@/lib/contact-operations";
+import { invalidateCache } from "@/lib/cache";
 
 const INFO_NAV_TABS = [
   { href: "/customers", label: "Khách hàng", icon: Users },
@@ -50,9 +51,17 @@ export default function ContactsPage() {
   useEffect(() => {
     let timer: NodeJS.Timeout | null = null;
 
+    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
+
     const checkAndRunAutoSync = async (isInitial = false) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const isExplicitlyDisabled = localStorage.getItem("jpt_customer_auto_sync") === "false";
       if (isExplicitlyDisabled) return;
+
+      if (isInitial) {
+        const lastTs = Number(localStorage.getItem("jpt_contact_last_sync_ts") || "0");
+        if (Date.now() - lastTs < intervalMin * 60 * 1000) return;
+      }
 
       const sheetUrl =
         localStorage.getItem("jpt_contact_sheet_url") ||
@@ -87,6 +96,8 @@ export default function ContactsPage() {
         if (data.success) {
           const nowStr = new Date().toLocaleTimeString("vi-VN") + " " + new Date().toLocaleDateString("vi-VN");
           localStorage.setItem("jpt_contact_last_sync_time", nowStr);
+          localStorage.setItem("jpt_contact_last_sync_ts", String(Date.now()));
+          invalidateCache("contacts");
           tableRef.current?.loadContacts?.();
           loadStats();
         }
@@ -97,7 +108,6 @@ export default function ContactsPage() {
 
     checkAndRunAutoSync(true);
 
-    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
     timer = setInterval(() => checkAndRunAutoSync(false), intervalMin * 60 * 1000);
 
     return () => {
@@ -106,6 +116,7 @@ export default function ContactsPage() {
   }, []);
 
   const handleModalSuccess = () => {
+    invalidateCache("contacts");
     tableRef.current?.loadContacts?.();
     loadStats();
   };

@@ -98,9 +98,10 @@ export async function withCache<T>(
   const requestPromise = (async () => {
     try {
       const data = await fetcher()
-      // Lưu vào cache nếu fetch thành công
+      // Lưu vào cache nếu fetch thành công; nếu là mảng rỗng chỉ cache ngắn 15s để tránh giữ nhầm khi mạng lỗi
       if (data !== undefined && data !== null) {
-        setCache(key, data, ttlSeconds)
+        const effectiveTtl = Array.isArray(data) && data.length === 0 ? Math.min(ttlSeconds, 15) : ttlSeconds
+        setCache(key, data, effectiveTtl)
       }
       return data
     } finally {

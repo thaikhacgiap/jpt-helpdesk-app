@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { getCurrentUser } from "./auth-operations";
+import { withCache, invalidateCache } from "./cache";
 
 export type StorageProvider = "google_drive" | "supabase" | "local";
 
@@ -134,60 +135,67 @@ export function syncStorageConfigToLocal(config: StorageConfig): void {
 /**
  * Fetch current storage configuration from Supabase system_settings or localStorage fallback
  */
-export async function getStorageConfig(): Promise<StorageConfig> {
-  let config: StorageConfig = DEFAULT_STORAGE_CONFIG;
+export async function getStorageConfig(forceRefresh: boolean = false): Promise<StorageConfig> {
+  return withCache<StorageConfig>(
+    "storage_config:current",
+    async () => {
+      let config: StorageConfig = DEFAULT_STORAGE_CONFIG;
 
-  try {
-    // Try fetching from Supabase system_settings table first
-    const { data, error } = await supabase
-      .from("system_settings")
-      .select("setting_value, updated_at, updated_by")
-      .eq("setting_key", "storage_config")
-      .maybeSingle();
+      try {
+        // Try fetching from Supabase system_settings table first
+        const { data, error } = await supabase
+          .from("system_settings")
+          .select("setting_value, updated_at, updated_by")
+          .eq("setting_key", "storage_config")
+          .maybeSingle();
 
-    if (!error && data?.setting_value && Object.keys(data.setting_value).length > 0) {
-      const mergedConfig = {
-        ...DEFAULT_STORAGE_CONFIG,
-        ...data.setting_value,
-        updated_at: data.updated_at,
-        updated_by: data.updated_by,
-      };
-      // Normalize aliases
-      const masterUrl = mergedConfig.master_sheet_url || mergedConfig.sheet_master_url;
-      mergedConfig.master_sheet_url = masterUrl;
-      mergedConfig.sheet_master_url = masterUrl;
-      mergedConfig.master_sheet_tab_customer = mergedConfig.master_sheet_tab_customer || mergedConfig.sheet_customer_tab || "Customer";
-      mergedConfig.sheet_customer_tab = mergedConfig.master_sheet_tab_customer;
-      mergedConfig.master_sheet_tab_opportunity = mergedConfig.master_sheet_tab_opportunity || mergedConfig.sheet_opportunity_tab || "Opportunity";
-      mergedConfig.sheet_opportunity_tab = mergedConfig.master_sheet_tab_opportunity;
-      mergedConfig.master_sheet_tab_contact = mergedConfig.master_sheet_tab_contact || mergedConfig.sheet_contact_tab || "Contact";
-      mergedConfig.sheet_contact_tab = mergedConfig.master_sheet_tab_contact;
-      mergedConfig.master_sheet_tab_nhansu = mergedConfig.master_sheet_tab_nhansu || mergedConfig.sheet_nhan_su_tab || "NhanSu";
-      mergedConfig.sheet_nhan_su_tab = mergedConfig.master_sheet_tab_nhansu;
-      mergedConfig.master_sheet_tab_contract = mergedConfig.master_sheet_tab_contract || mergedConfig.sheet_contract_tab || "Contract";
-      mergedConfig.sheet_contract_tab = mergedConfig.master_sheet_tab_contract;
+        if (!error && data?.setting_value && Object.keys(data.setting_value).length > 0) {
+          const mergedConfig = {
+            ...DEFAULT_STORAGE_CONFIG,
+            ...data.setting_value,
+            updated_at: data.updated_at,
+            updated_by: data.updated_by,
+          };
+          // Normalize aliases
+          const masterUrl = mergedConfig.master_sheet_url || mergedConfig.sheet_master_url;
+          mergedConfig.master_sheet_url = masterUrl;
+          mergedConfig.sheet_master_url = masterUrl;
+          mergedConfig.master_sheet_tab_customer = mergedConfig.master_sheet_tab_customer || mergedConfig.sheet_customer_tab || "Customer";
+          mergedConfig.sheet_customer_tab = mergedConfig.master_sheet_tab_customer;
+          mergedConfig.master_sheet_tab_opportunity = mergedConfig.master_sheet_tab_opportunity || mergedConfig.sheet_opportunity_tab || "Opportunity";
+          mergedConfig.sheet_opportunity_tab = mergedConfig.master_sheet_tab_opportunity;
+          mergedConfig.master_sheet_tab_contact = mergedConfig.master_sheet_tab_contact || mergedConfig.sheet_contact_tab || "Contact";
+          mergedConfig.sheet_contact_tab = mergedConfig.master_sheet_tab_contact;
+          mergedConfig.master_sheet_tab_nhansu = mergedConfig.master_sheet_tab_nhansu || mergedConfig.sheet_nhan_su_tab || "NhanSu";
+          mergedConfig.sheet_nhan_su_tab = mergedConfig.master_sheet_tab_nhansu;
+          mergedConfig.master_sheet_tab_contract = mergedConfig.master_sheet_tab_contract || mergedConfig.sheet_contract_tab || "Contract";
+          mergedConfig.sheet_contract_tab = mergedConfig.master_sheet_tab_contract;
 
-      syncStorageConfigToLocal(mergedConfig);
-      return mergedConfig;
-    }
-  } catch (err) {
-    console.warn("Could not load storage config from Supabase, trying localStorage:", err);
-  }
-
-  // Fallback to localStorage
-  if (typeof window !== "undefined") {
-    try {
-      const localData = localStorage.getItem(STORAGE_LOCAL_KEY);
-      if (localData) {
-        config = { ...DEFAULT_STORAGE_CONFIG, ...JSON.parse(localData) };
-        return config;
+          syncStorageConfigToLocal(mergedConfig);
+          return mergedConfig;
+        }
+      } catch (err) {
+        console.warn("Could not load storage config from Supabase, trying localStorage:", err);
       }
-    } catch (err) {
-      console.error("Error reading localStorage storage config:", err);
-    }
-  }
 
-  return DEFAULT_STORAGE_CONFIG;
+      // Fallback to localStorage
+      if (typeof window !== "undefined") {
+        try {
+          const localData = localStorage.getItem(STORAGE_LOCAL_KEY);
+          if (localData) {
+            config = { ...DEFAULT_STORAGE_CONFIG, ...JSON.parse(localData) };
+            return config;
+          }
+        } catch (err) {
+          console.error("Error reading localStorage storage config:", err);
+        }
+      }
+
+      return DEFAULT_STORAGE_CONFIG;
+    },
+    600,
+    forceRefresh
+  );
 }
 
 /**
@@ -253,6 +261,7 @@ export async function saveStorageConfig(config: StorageConfig): Promise<{ succes
       };
     }
 
+    invalidateCache("storage_config");
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Lỗi không xác định khi lưu cấu hình lưu trữ." };

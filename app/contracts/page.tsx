@@ -12,6 +12,7 @@ import {
   FileSpreadsheet, RefreshCw, CheckCircle2, ShieldCheck, Clock
 } from "lucide-react";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
+import { invalidateCache } from "@/lib/cache";
 
 const INFO_NAV_TABS = [
   { href: "/customers", label: "Khách hàng", icon: Users },
@@ -58,9 +59,17 @@ export default function ContractsPage() {
   useEffect(() => {
     let timer: NodeJS.Timeout | null = null;
 
+    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
+
     const checkAndRunAutoSync = async (isInitial = false) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const isExplicitlyDisabled = localStorage.getItem("jpt_customer_auto_sync") === "false";
       if (isExplicitlyDisabled) return;
+
+      if (isInitial) {
+        const lastTs = Number(localStorage.getItem("jpt_contract_last_sync_ts") || "0");
+        if (Date.now() - lastTs < intervalMin * 60 * 1000) return;
+      }
 
       const sheetUrl =
         localStorage.getItem("jpt_contract_sheet_url") ||
@@ -95,6 +104,9 @@ export default function ContractsPage() {
         if (data.success) {
           const nowStr = new Date().toLocaleTimeString("vi-VN") + " " + new Date().toLocaleDateString("vi-VN");
           localStorage.setItem("jpt_contract_last_sync_time", nowStr);
+          localStorage.setItem("jpt_contract_last_sync_ts", String(Date.now()));
+          invalidateCache("contracts");
+          invalidateCache("maintenance");
           tableRef.current?.loadContracts?.();
           loadStats();
         }
@@ -105,7 +117,6 @@ export default function ContractsPage() {
 
     checkAndRunAutoSync(true);
 
-    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
     timer = setInterval(() => checkAndRunAutoSync(false), intervalMin * 60 * 1000);
 
     return () => {
@@ -114,6 +125,8 @@ export default function ContractsPage() {
   }, []);
 
   const handleModalSuccess = () => {
+    invalidateCache("contracts");
+    invalidateCache("maintenance");
     tableRef.current?.loadContracts?.();
     loadStats();
   };

@@ -12,6 +12,7 @@ import {
   RefreshCw, FileSpreadsheet, UserCheck
 } from "lucide-react";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
+import { invalidateCache } from "@/lib/cache";
 import { UsersRound, FileText, Target } from "lucide-react";
 
 const INFO_NAV_TABS = [
@@ -49,9 +50,17 @@ export default function CustomersPage() {
   useEffect(() => {
     let timer: NodeJS.Timeout | null = null;
 
+    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
+
     const checkAndRunAutoSync = async (isInitial = false) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const isExplicitlyDisabled = localStorage.getItem("jpt_customer_auto_sync") === "false";
       if (isExplicitlyDisabled) return;
+
+      if (isInitial) {
+        const lastTs = Number(localStorage.getItem("jpt_customer_last_sync_ts") || "0");
+        if (Date.now() - lastTs < intervalMin * 60 * 1000) return;
+      }
 
       const sheetUrl = localStorage.getItem("jpt_customer_sheet_url") ||
         localStorage.getItem("jpt_opp_sheet_url") ||
@@ -85,6 +94,8 @@ export default function CustomersPage() {
         if (data.success) {
           const nowStr = new Date().toLocaleTimeString("vi-VN") + " " + new Date().toLocaleDateString("vi-VN");
           localStorage.setItem("jpt_customer_last_sync_time", nowStr);
+          localStorage.setItem("jpt_customer_last_sync_ts", String(Date.now()));
+          invalidateCache("customers");
           tableRef.current?.loadCustomers?.();
           loadStats();
         }
@@ -93,10 +104,9 @@ export default function CustomersPage() {
       }
     };
 
-    // Run initial auto sync if credentials exist
+    // Run initial auto sync if credentials exist and cooldown elapsed
     checkAndRunAutoSync(true);
 
-    const intervalMin = parseInt(localStorage.getItem("jpt_customer_auto_sync_interval") || "15", 10);
     timer = setInterval(() => checkAndRunAutoSync(false), intervalMin * 60 * 1000);
 
     return () => {
@@ -105,6 +115,7 @@ export default function CustomersPage() {
   }, []);
 
   const handleModalSuccess = () => {
+    invalidateCache("customers");
     tableRef.current?.loadCustomers?.();
     loadStats();
   };

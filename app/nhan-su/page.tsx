@@ -12,6 +12,7 @@ import {
   FileSpreadsheet, RefreshCw, CheckCircle2, Phone, Mail, Building2
 } from "lucide-react";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
+import { invalidateCache } from "@/lib/cache";
 
 const INFO_NAV_TABS = [
   { href: "/customers", label: "Khách hàng", icon: Users },
@@ -45,6 +46,7 @@ export default function NhanSuPage() {
   }, []);
 
   const handleModalSuccess = () => {
+    invalidateCache("nhan_su");
     tableRef.current?.loadNhanSu?.();
     loadStats();
   };
