@@ -43,6 +43,8 @@ export interface AttachedFile {
   url: string;
   downloadUrl?: string;
   driveFileId?: string;
+  folderPath?: string;
+  folderUrl?: string;
   uploadedAt: string;
   uploadedBy?: string;
   module?: string;
@@ -321,9 +323,11 @@ export async function testDriveConnection(config: StorageConfig): Promise<{ succ
 export async function uploadFileToStorage(
   file: File,
   module: string = "tickets",
-  uploaderName: string = "Hệ thống"
+  uploaderName: string = "Hệ thống",
+  options?: { subFolders?: string[] }
 ): Promise<{ success: boolean; attachedFile?: AttachedFile; error?: string }> {
   const config = await getStorageConfig();
+  const subFolders = (options?.subFolders || []).map((s) => s.trim()).filter(Boolean);
 
   // Validate file size limit
   const maxBytes = (config.max_file_size_mb || 50) * 1024 * 1024;
@@ -341,6 +345,10 @@ export async function uploadFileToStorage(
       formData.append("file", file);
       formData.append("folderId", config.drive_folder_id);
       formData.append("module", module);
+      formData.append("uploaderName", uploaderName);
+      if (subFolders.length > 0) {
+        formData.append("subFolders", JSON.stringify(subFolders));
+      }
       formData.append("apiKey", config.drive_api_key || "");
       formData.append("clientId", config.drive_client_id || "");
       formData.append("clientSecret", config.drive_client_secret || "");
@@ -381,6 +389,7 @@ export async function uploadFileToStorage(
       url: driveUrl,
       downloadUrl: driveUrl,
       driveFileId: fileId,
+      folderPath: subFolders.length > 0 ? subFolders.join(" / ") : undefined,
       uploadedAt: new Date().toISOString(),
       uploadedBy: uploaderName,
       module: module,
@@ -388,21 +397,33 @@ export async function uploadFileToStorage(
 
     return { success: true, attachedFile };
   } else {
-    // Supabase Storage upload
+    // Supabase Storage upload with clear folder hierarchy
     try {
-      const fileExt = file.name.split(".").pop();
-      const fileName = `${module}/${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${fileExt}`;
+      const sanitizeSlug = (val: string) =>
+        val
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-zA-Z0-9._-]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 80) || "folder";
 
-      const { data, error } = await supabase.storage
+      const folderPrefix =
+        subFolders.length > 0
+          ? subFolders.map(sanitizeSlug).join("/")
+          : sanitizeSlug(module);
+      const safeFileName = sanitizeSlug(file.name);
+      const storagePath = `${folderPrefix}/${Date.now()}_${safeFileName}`;
+
+      const { error } = await supabase.storage
         .from("attachments")
-        .upload(fileName, file, { cacheControl: "3600", upsert: true });
+        .upload(storagePath, file, { cacheControl: "3600", upsert: true });
 
       if (error) {
         console.warn("Supabase storage bucket upload error, using fallback URL:", error.message);
       }
 
-      const { data: publicUrlData } = supabase.storage.from("attachments").getPublicUrl(fileName);
-      const publicUrl = publicUrlData?.publicUrl || `https://supabase.co/storage/v1/object/public/attachments/${fileName}`;
+      const { data: publicUrlData } = supabase.storage.from("attachments").getPublicUrl(storagePath);
+      const publicUrl = publicUrlData?.publicUrl || `https://supabase.co/storage/v1/object/public/attachments/${storagePath}`;
 
       const attachedFile: AttachedFile = {
         id: "supa_" + Date.now(),
@@ -412,6 +433,7 @@ export async function uploadFileToStorage(
         provider: "supabase",
         url: publicUrl,
         downloadUrl: publicUrl,
+        folderPath: subFolders.length > 0 ? subFolders.join(" / ") : module,
         uploadedAt: new Date().toISOString(),
         uploadedBy: uploaderName,
         module: module,
@@ -421,6 +443,44 @@ export async function uploadFileToStorage(
     } catch (err: any) {
       return { success: false, error: `Lỗi tải tệp lên Supabase: ${err.message}` };
     }
+  }
+}
+
+/**
+ * Xóa tệp cũ khỏi Google Drive (hoặc Supabase Storage) khi người dùng Xóa hoặc Thay thế tài liệu
+ */
+export async function deleteFileFromStorage(fileInfo: {
+  provider?: string;
+  driveFileId?: string;
+  url?: string;
+}): Promise<void> {
+  if (!fileInfo) return;
+  try {
+    if (fileInfo.provider === "google_drive" && fileInfo.driveFileId && !fileInfo.driveFileId.startsWith("gdrive_")) {
+      const config = await getStorageConfig();
+      await fetch("/api/storage/upload-drive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete",
+          fileId: fileInfo.driveFileId,
+          clientId: config.drive_client_id,
+          clientSecret: config.drive_client_secret,
+          refreshToken: config.drive_refresh_token,
+          clientEmail: config.drive_client_email,
+          privateKey: config.drive_private_key,
+        }),
+      });
+    } else if (fileInfo.provider === "supabase" && fileInfo.url) {
+      const marker = "/storage/v1/object/public/attachments/";
+      const idx = fileInfo.url.indexOf(marker);
+      if (idx !== -1) {
+        const storagePath = decodeURIComponent(fileInfo.url.slice(idx + marker.length));
+        await supabase.storage.from("attachments").remove([storagePath]);
+      }
+    }
+  } catch (err) {
+    console.warn("deleteFileFromStorage warning:", err);
   }
 }
 

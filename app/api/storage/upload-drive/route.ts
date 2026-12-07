@@ -89,6 +89,69 @@ async function getDriveClient(params?: DriveAuthParams) {
   return null;
 }
 
+function sanitizeDriveFolderName(name: string): string {
+  return (name || "")
+    .replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+}
+
+/**
+ * Tự động kiểm tra hoặc tạo cấu trúc thư mục con rõ ràng trên Google Drive
+ * VD: RootFolder -> Du_An -> [Mã dự án] - [Tên dự án]
+ */
+async function ensureDriveFolderPath(
+  drive: any,
+  rootFolderId: string,
+  subFolders: string[]
+): Promise<{ targetFolderId: string; folderPath: string; folderUrl?: string }> {
+  const cleanSegments = subFolders.map(sanitizeDriveFolderName).filter(Boolean);
+  let currentParentId = rootFolderId && rootFolderId !== "root" ? rootFolderId : "root";
+  let lastFolderUrl: string | undefined =
+    currentParentId !== "root" ? `https://drive.google.com/drive/folders/${currentParentId}` : undefined;
+
+  for (const folderName of cleanSegments) {
+    const escapedName = folderName.replace(/'/g, "\\'");
+    const parentQuery = currentParentId === "root" ? "'root' in parents" : `'${currentParentId}' in parents`;
+
+    const listRes = await drive.files.list({
+      q: `mimeType='application/vnd.google-apps.folder' and name='${escapedName}' and ${parentQuery} and trashed=false`,
+      fields: "files(id, name, webViewLink)",
+      spaces: "drive",
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+      pageSize: 1,
+    });
+
+    const existing = listRes.data?.files?.[0];
+    if (existing?.id) {
+      currentParentId = existing.id;
+      lastFolderUrl = existing.webViewLink || `https://drive.google.com/drive/folders/${existing.id}`;
+    } else {
+      const createRes = await drive.files.create({
+        requestBody: {
+          name: folderName,
+          mimeType: "application/vnd.google-apps.folder",
+          parents: currentParentId !== "root" ? [currentParentId] : undefined,
+        },
+        fields: "id, name, webViewLink",
+        supportsAllDrives: true,
+      });
+      if (createRes.data?.id) {
+        currentParentId = createRes.data.id;
+        lastFolderUrl = createRes.data.webViewLink || `https://drive.google.com/drive/folders/${createRes.data.id}`;
+      }
+    }
+  }
+
+  return {
+    targetFolderId: currentParentId,
+    folderPath: cleanSegments.join(" / "),
+    folderUrl: lastFolderUrl,
+  };
+}
+
 export async function POST(request: Request) {
   try {
     const contentType = request.headers.get("content-type") || "";
@@ -155,6 +218,37 @@ export async function POST(request: Request) {
           }, { status: 400 });
         }
       }
+
+      if (body.action === "delete") {
+        const fileId = (body.fileId || "").trim();
+        if (!fileId || fileId.startsWith("gdrive_")) {
+          return NextResponse.json({ success: true, message: "Không cần xóa tệp mô phỏng trên Drive." });
+        }
+
+        const driveObj = await getDriveClient({
+          clientId: body.clientId,
+          clientSecret: body.clientSecret,
+          refreshToken: body.refreshToken,
+          clientEmail: body.clientEmail,
+          privateKey: body.privateKey,
+        });
+
+        if (!driveObj) {
+          return NextResponse.json({ success: true, message: "Chưa cấu hình credentials Google Drive." });
+        }
+
+        try {
+          await driveObj.drive.files.update({
+            fileId,
+            requestBody: { trashed: true },
+            supportsAllDrives: true,
+          });
+          return NextResponse.json({ success: true, message: "Đã chuyển tệp cũ vào thùng rác Google Drive." });
+        } catch (delErr: any) {
+          console.warn("Drive delete file warning:", delErr.message);
+          return NextResponse.json({ success: false, error: delErr.message }, { status: 200 });
+        }
+      }
     }
 
     // Multipart Form Data Upload
@@ -170,6 +264,17 @@ export async function POST(request: Request) {
       if (!folderId) folderId = "root";
 
       const moduleName = (formData.get("module") as string) || "tickets";
+      const uploaderName = (formData.get("uploaderName") as string) || "Hệ thống";
+      let subFolders: string[] = [];
+      const rawSubFolders = formData.get("subFolders") as string | null;
+      if (rawSubFolders) {
+        try {
+          const parsed = JSON.parse(rawSubFolders);
+          if (Array.isArray(parsed)) {
+            subFolders = parsed.map((s) => String(s)).filter(Boolean);
+          }
+        } catch {}
+      }
 
       const driveObj = await getDriveClient({
         clientId: (formData.get("clientId") as string) || undefined,
@@ -186,6 +291,18 @@ export async function POST(request: Request) {
       // REAL GOOGLE DRIVE UPLOAD
       if (driveObj) {
         try {
+          let targetFolderId = folderId;
+          let resolvedFolderPath = subFolders.map(sanitizeDriveFolderName).filter(Boolean).join(" / ");
+          let resolvedFolderUrl: string | undefined =
+            folderId && folderId !== "root" ? `https://drive.google.com/drive/folders/${folderId}` : undefined;
+
+          if (subFolders.length > 0) {
+            const folderInfo = await ensureDriveFolderPath(driveObj.drive, folderId, subFolders);
+            targetFolderId = folderInfo.targetFolderId;
+            resolvedFolderPath = folderInfo.folderPath;
+            resolvedFolderUrl = folderInfo.folderUrl;
+          }
+
           const arrayBuffer = await file.arrayBuffer();
           const buffer = Buffer.from(arrayBuffer);
           const stream = new Readable();
@@ -196,7 +313,7 @@ export async function POST(request: Request) {
           const driveResponse = await driveObj.drive.files.create({
             requestBody: {
               name: file.name,
-              parents: folderId && folderId !== "root" ? [folderId] : undefined,
+              parents: targetFolderId && targetFolderId !== "root" ? [targetFolderId] : undefined,
             },
             media: {
               mimeType: file.type || "application/octet-stream",
@@ -235,8 +352,10 @@ export async function POST(request: Request) {
             url: webViewLink,
             downloadUrl: downloadLink,
             driveFileId: fileId,
+            folderPath: resolvedFolderPath || undefined,
+            folderUrl: resolvedFolderUrl,
             uploadedAt: new Date().toISOString(),
-            uploadedBy: "Hệ thống",
+            uploadedBy: uploaderName,
             module: moduleName,
           };
 
@@ -264,8 +383,9 @@ export async function POST(request: Request) {
         url: driveWebViewLink,
         downloadUrl: driveDownloadLink,
         driveFileId: driveFileId,
+        folderPath: subFolders.map(sanitizeDriveFolderName).filter(Boolean).join(" / ") || undefined,
         uploadedAt: new Date().toISOString(),
-        uploadedBy: "Hệ thống",
+        uploadedBy: uploaderName,
         module: moduleName,
       };
 

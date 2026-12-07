@@ -16,6 +16,9 @@ import {
   addMilestone,
   updateMilestone,
   addDocument,
+  addDocumentAsync,
+  updateDocumentAsync,
+  deleteDocumentAsync,
   addDiaryEntry,
   addDiaryEntryAsync,
   updateProjectPlan,
@@ -47,6 +50,8 @@ import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
+import { uploadFileToStorage, deleteFileFromStorage, formatFileSize } from "@/lib/storage-service";
+import { getCurrentUser } from "@/lib/auth-operations";
 import {
   ArrowLeft,
   Calendar,
@@ -86,7 +91,11 @@ import {
   Lock,
   Unlock,
   RotateCcw,
-  Sparkles
+  Sparkles,
+  RefreshCw,
+  FolderOpen,
+  ExternalLink,
+  Check
 } from "lucide-react";
 
 const TABLE_COLUMNS = [
@@ -852,11 +861,20 @@ export default function ProjectDetailPage() {
   // Add Document Form State
   const [isDocFormOpen, setIsDocFormOpen] = useState(false);
   const [docForm, setDocForm] = useState({
-    name: "",
-    category: "Design" as ProjectDocument["category"],
-    size: "1.2 MB",
-    uploader: "John D."
+    purpose: "",
+    category: "Design" as ProjectDocument["category"]
   });
+  const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
+  const [docUploading, setDocUploading] = useState(false);
+  const [docUploadError, setDocUploadError] = useState<string | null>(null);
+  const [docDragOver, setDocDragOver] = useState(false);
+  const [replacingDocId, setReplacingDocId] = useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+  const [editingPurposeDocId, setEditingPurposeDocId] = useState<string | null>(null);
+  const [editingPurposeValue, setEditingPurposeValue] = useState<string>("");
+  const docFileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceDocInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetDocRef = useRef<ProjectDocument | null>(null);
 
   // Add Diary Form State
   const [diaryForm, setDiaryForm] = useState({
@@ -1204,42 +1222,235 @@ export default function ProjectDetailPage() {
   };
 
   // Document Operations
-  const handleDocSubmit = (e: React.FormEvent) => {
+  const getProjectFolderSegments = (proj: Project): string[] => {
+    const cleanPart = (s: string) =>
+      (s || "")
+        .replace(/[\\/:*?"<>|]/g, "-")
+        .replace(/\s+/g, " ")
+        .trim();
+    const codePart = cleanPart(proj.code || "");
+    const namePart = cleanPart(proj.name || "Du_An");
+    const folderLabel = codePart ? `${codePart} - ${namePart}` : namePart;
+    return ["Du_An", folderLabel.slice(0, 90)];
+  };
+
+  const formatDocDateTime = (dateStr?: string): string => {
+    if (!dateStr) return "—";
+    // Legacy date-only string YYYY-MM-DD
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+      const [y, m, d] = dateStr.trim().split("-");
+      return `${d}/${m}/${y}`;
+    }
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+  };
+
+  const getDefaultPurposeFromCategory = (category?: ProjectDocument["category"]): string => {
+    switch (category) {
+      case "Contract": return "Hợp đồng & Phụ lục";
+      case "Survey": return "Khảo sát yêu cầu";
+      case "Design": return "Thiết kế kỹ thuật / Giải pháp";
+      case "Report": return "Báo cáo tiến độ / Nghiệm thu";
+      case "Minutes": return "Biên bản họp / Làm việc";
+      default: return "Tài liệu dự án";
+    }
+  };
+
+  const handleSelectDocFile = (file: File | null) => {
+    if (!file) return;
+    setDocUploadError(null);
+    setSelectedDocFile(file);
+    setIsDocFormOpen(true);
+  };
+
+  const handleDocSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!docForm.name.trim()) {
-      alert("Vui lòng nhập tên tài liệu.");
+    if (!project) return;
+    if (!selectedDocFile) {
+      setDocUploadError("Vui lòng chọn tệp tài liệu cần tải lên.");
       return;
     }
-    
-    // Add extension if not exists
-    let fileName = docForm.name;
-    const extension = docForm.category === 'Contract' || docForm.category === 'Report' ? 'pdf' : (docForm.category === 'Design' ? 'xlsx' : 'docx');
-    if (!fileName.includes('.')) {
-      fileName = `${fileName}.${extension}`;
+
+    setDocUploading(true);
+    setDocUploadError(null);
+
+    try {
+      const currentUser = getCurrentUser();
+      const uploaderName = currentUser?.name || currentUser?.email || project.manager || "Hệ thống";
+      const subFolders = getProjectFolderSegments(project);
+
+      const uploadRes = await uploadFileToStorage(selectedDocFile, "projects", uploaderName, { subFolders });
+      if (!uploadRes.success || !uploadRes.attachedFile) {
+        setDocUploadError(uploadRes.error || "Không thể tải tệp lên kho lưu trữ.");
+        return;
+      }
+
+      const uploaded = uploadRes.attachedFile;
+      const ext = selectedDocFile.name.includes(".")
+        ? selectedDocFile.name.split(".").pop()?.toLowerCase() || "file"
+        : "file";
+      const purposeText = docForm.purpose.trim() || getDefaultPurposeFromCategory(docForm.category);
+
+      await addDocumentAsync(project.id, {
+        name: uploaded.name || selectedDocFile.name,
+        purpose: purposeText,
+        type: ext,
+        size: formatFileSize(selectedDocFile.size),
+        uploadedDate: uploaded.uploadedAt || new Date().toISOString(),
+        uploader: uploaderName,
+        category: docForm.category,
+        url: uploaded.url,
+        downloadUrl: uploaded.downloadUrl || uploaded.url,
+        driveFileId: uploaded.driveFileId,
+        provider: uploaded.provider,
+        folderPath: uploaded.folderPath || subFolders.join(" / "),
+        folderUrl: uploaded.folderUrl
+      });
+
+      await addDiaryEntryAsync(project.id, {
+        author: uploaderName,
+        content: `Đã tải lên tài liệu: "${uploaded.name}" (Mục đích: ${purposeText} • Thư mục: ${uploaded.folderPath || subFolders.join(" / ")})`,
+        category: "Update"
+      });
+
+      setSelectedDocFile(null);
+      if (docFileInputRef.current) docFileInputRef.current.value = "";
+      setDocForm({ purpose: "", category: "Design" });
+      setIsDocFormOpen(false);
+      refreshProjectData();
+    } catch (err: any) {
+      setDocUploadError(err?.message || "Lỗi khi tải lên tài liệu.");
+    } finally {
+      setDocUploading(false);
     }
+  };
 
-    addDocument(project.id, {
-      name: fileName,
-      type: extension,
-      size: docForm.size,
-      uploader: docForm.uploader,
-      category: docForm.category
-    });
+  const handleDownloadDoc = (doc: ProjectDocument) => {
+    const targetUrl = doc.downloadUrl || doc.url;
+    if (!targetUrl) {
+      alert("Tài liệu này chưa có đường dẫn tệp tải xuống (tài liệu cũ). Bạn có thể bấm 'Thay thế' để tải tệp thật lên.");
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = targetUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.download = doc.name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
 
-    // Log diary
-    addDiaryEntry(project.id, {
-      author: docForm.uploader,
-      content: `Đã đăng tải tài liệu mới: "${fileName}" (Loại: ${docForm.category})`,
-      category: "Update"
-    });
+  const handleTriggerReplaceDoc = (doc: ProjectDocument) => {
+    replaceTargetDocRef.current = doc;
+    if (replaceDocInputRef.current) {
+      replaceDocInputRef.current.value = "";
+      replaceDocInputRef.current.click();
+    }
+  };
 
-    setIsDocFormOpen(false);
-    setDocForm({
-      name: "",
-      category: "Design",
-      size: "1.2 MB",
-      uploader: "John D."
+  const handleReplaceDocFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetDoc = replaceTargetDocRef.current;
+    if (!file || !targetDoc || !project) return;
+
+    setReplacingDocId(targetDoc.id);
+    setDocUploadError(null);
+
+    try {
+      const currentUser = getCurrentUser();
+      const uploaderName = currentUser?.name || currentUser?.email || project.manager || "Hệ thống";
+      const subFolders = getProjectFolderSegments(project);
+
+      const uploadRes = await uploadFileToStorage(file, "projects", uploaderName, { subFolders });
+      if (!uploadRes.success || !uploadRes.attachedFile) {
+        alert(uploadRes.error || "Không thể tải tệp thay thế lên kho lưu trữ.");
+        return;
+      }
+
+      const uploaded = uploadRes.attachedFile;
+      const ext = file.name.includes(".") ? file.name.split(".").pop()?.toLowerCase() || "file" : "file";
+
+      // Dọn tệp cũ trên Google Drive / Storage nếu có
+      if (targetDoc.driveFileId || targetDoc.url) {
+        deleteFileFromStorage({
+          provider: targetDoc.provider,
+          driveFileId: targetDoc.driveFileId,
+          url: targetDoc.url
+        }).catch(() => {});
+      }
+
+      await updateDocumentAsync(project.id, targetDoc.id, {
+        name: uploaded.name || file.name,
+        type: ext,
+        size: formatFileSize(file.size),
+        uploadedDate: uploaded.uploadedAt || new Date().toISOString(),
+        uploader: uploaderName,
+        url: uploaded.url,
+        downloadUrl: uploaded.downloadUrl || uploaded.url,
+        driveFileId: uploaded.driveFileId,
+        provider: uploaded.provider,
+        folderPath: uploaded.folderPath || subFolders.join(" / "),
+        folderUrl: uploaded.folderUrl
+      });
+
+      await addDiaryEntryAsync(project.id, {
+        author: uploaderName,
+        content: `Đã thay thế tài liệu "${targetDoc.name}" bằng phiên bản mới "${uploaded.name}"`,
+        category: "Update"
+      });
+
+      refreshProjectData();
+    } catch (err: any) {
+      alert(err?.message || "Lỗi khi thay thế tài liệu.");
+    } finally {
+      setReplacingDocId(null);
+      replaceTargetDocRef.current = null;
+      if (replaceDocInputRef.current) replaceDocInputRef.current.value = "";
+    }
+  };
+
+  const handleDeleteDoc = async (doc: ProjectDocument) => {
+    if (!project) return;
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa tài liệu "${doc.name}" khỏi dự án?`)) return;
+
+    setDeletingDocId(doc.id);
+    try {
+      if (doc.driveFileId || doc.url) {
+        deleteFileFromStorage({
+          provider: doc.provider,
+          driveFileId: doc.driveFileId,
+          url: doc.url
+        }).catch(() => {});
+      }
+
+      await deleteDocumentAsync(project.id, doc.id);
+
+      const currentUser = getCurrentUser();
+      const uploaderName = currentUser?.name || currentUser?.email || project.manager || "Hệ thống";
+      await addDiaryEntryAsync(project.id, {
+        author: uploaderName,
+        content: `Đã xóa tài liệu: "${doc.name}"`,
+        category: "Update"
+      });
+
+      refreshProjectData();
+    } catch (err: any) {
+      alert(err?.message || "Lỗi khi xóa tài liệu.");
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
+  const handleSaveDocPurpose = async (docId: string) => {
+    if (!project) return;
+    await updateDocumentAsync(project.id, docId, {
+      purpose: editingPurposeValue.trim() || "Tài liệu dự án"
     });
+    setEditingPurposeDocId(null);
+    setEditingPurposeValue("");
     refreshProjectData();
   };
 
@@ -5653,141 +5864,402 @@ export default function ProjectDetailPage() {
         )}
 
         {/* TAB 4: DOCUMENT */}
-        {activeTab === "document" && (
-          <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-6">
-              <div>
-                <h3 className="font-bold text-slate-800 text-base">Thư viện Hồ sơ Tài liệu</h3>
-                <p className="text-xs text-slate-500">Nơi lưu trữ hợp đồng, thiết kế, biên bản bàn giao của dự án.</p>
+        {activeTab === "document" && (() => {
+          const projectFolderSegments = getProjectFolderSegments(project);
+          const projectFolderDisplay = projectFolderSegments.join(" / ");
+          const existingFolderUrl = project.documents.find((d) => d.folderUrl)?.folderUrl;
+          const PURPOSE_SUGGESTIONS = [
+            "Hợp đồng & Phụ lục",
+            "Khảo sát yêu cầu",
+            "Thiết kế giải pháp (HLD/LLD)",
+            "Kế hoạch triển khai",
+            "Biên bản họp",
+            "Biên bản bàn giao / Nghiệm thu",
+            "Tài liệu hướng dẫn vận hành"
+          ];
+
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6">
+              {/* Hidden file input for Replace action */}
+              <input
+                ref={replaceDocInputRef}
+                type="file"
+                className="hidden"
+                onChange={handleReplaceDocFileSelected}
+              />
+
+              {/* Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4 mb-5">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-base">Thư viện Hồ sơ Tài liệu</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Nơi lưu trữ hợp đồng, thiết kế, biên bản bàn giao của dự án.
+                  </p>
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600">
+                    <FolderOpen size={13} className="text-amber-500 shrink-0" />
+                    <span className="font-semibold text-slate-500">Thư mục lưu trữ:</span>
+                    <span className="font-mono font-semibold text-slate-700 truncate max-w-[420px]" title={projectFolderDisplay}>
+                      {projectFolderDisplay}
+                    </span>
+                    {existingFolderUrl && (
+                      <a
+                        href={existingFolderUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ml-1 inline-flex items-center gap-0.5 text-blue-600 hover:text-blue-700 font-semibold"
+                        title="Mở thư mục dự án trên Google Drive"
+                      >
+                        <ExternalLink size={11} />
+                        <span>Mở Drive</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocUploadError(null);
+                    setIsDocFormOpen(!isDocFormOpen);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 self-start sm:self-center shadow-xs"
+                >
+                  <Upload size={14} />
+                  <span>Tải tài liệu lên</span>
+                </button>
               </div>
 
-              <button
-                onClick={() => setIsDocFormOpen(!isDocFormOpen)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer"
-              >
-                <Upload size={13} />
-                <span>Tải tài liệu lên</span>
-              </button>
-            </div>
-
-            {/* Document Upload Form */}
-            {isDocFormOpen && (
-              <form onSubmit={handleDocSubmit} className="bg-slate-50 p-4 rounded-xl border border-slate-200 mb-6 space-y-4">
-                <h4 className="font-bold text-slate-800 text-xs">Tải lên tài liệu giả lập mới</h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Tên tài liệu *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Nhập tên tệp (không cần gõ đuôi file)..."
-                      value={docForm.name}
-                      onChange={(e) => setDocForm(prev => ({ ...prev, name: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Phân loại tài liệu</label>
-                    <select
-                      value={docForm.category}
-                      onChange={(e) => setDocForm(prev => ({ ...prev, category: e.target.value as ProjectDocument["category"] }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+              {/* Real Document Upload Form */}
+              {isDocFormOpen && (
+                <form
+                  onSubmit={handleDocSubmit}
+                  className="bg-slate-50/90 p-4 rounded-xl border border-blue-200/80 mb-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                      <Upload size={14} className="text-blue-600" />
+                      <span>Tải tài liệu lên thư mục dự án</span>
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsDocFormOpen(false);
+                        setSelectedDocFile(null);
+                        setDocUploadError(null);
+                      }}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
-                      <option value="Contract">Hợp đồng (Contract)</option>
-                      <option value="Survey">Khảo sát yêu cầu (Survey)</option>
-                      <option value="Design">Bản vẽ/Thiết kế kỹ thuật (Design)</option>
-                      <option value="Report">Báo cáo tiến độ (Report)</option>
-                      <option value="Minutes">Biên bản họp (Minutes)</option>
-                      <option value="Other">Khác (Other)</option>
-                    </select>
+                      <X size={15} />
+                    </button>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Dung lượng</label>
-                    <input
-                      type="text"
-                      placeholder="VD: 1.5 MB, 4.2 MB..."
-                      value={docForm.size}
-                      onChange={(e) => setDocForm(prev => ({ ...prev, size: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                    />
+
+                  {docUploadError && (
+                    <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{docUploadError}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1.5">
+                        Chọn tệp tài liệu *
+                      </label>
+                      <input
+                        ref={docFileInputRef}
+                        type="file"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          setSelectedDocFile(f);
+                          setDocUploadError(null);
+                        }}
+                        className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 bg-white border border-slate-200 rounded-lg p-1 cursor-pointer"
+                      />
+                      {selectedDocFile && (
+                        <p className="mt-1.5 text-[11px] text-emerald-700 font-medium flex items-center gap-1.5">
+                          <CheckCircle2 size={12} className="shrink-0" />
+                          <span className="truncate">{selectedDocFile.name}</span>
+                          <span className="text-slate-400">({formatFileSize(selectedDocFile.size)})</span>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1.5">
+                        Mục đích tài liệu *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="VD: Thiết kế kiến trúc giải pháp, Biên bản nghiệm thu..."
+                        value={docForm.purpose}
+                        onChange={(e) => setDocForm((prev) => ({ ...prev, purpose: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {PURPOSE_SUGGESTIONS.map((item) => (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => setDocForm((prev) => ({ ...prev, purpose: item }))}
+                            className="px-2 py-0.5 rounded-md text-[10px] bg-white border border-slate-200 text-slate-600 hover:border-blue-400 hover:text-blue-600 transition cursor-pointer"
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsDocFormOpen(false)}
-                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Tải lên
-                  </button>
-                </div>
-              </form>
-            )}
 
-            {/* Mock Drag Drop zone */}
-            <div 
-              onClick={() => setIsDocFormOpen(true)}
-              className="border-2 border-dashed border-slate-200 hover:border-blue-400 bg-slate-50/50 hover:bg-slate-50 p-6 rounded-2xl text-center mb-6 cursor-pointer transition"
-            >
-              <FileUp size={32} className="mx-auto text-slate-400 mb-2" />
-              <h4 className="font-bold text-slate-700 text-xs">Kéo thả tệp hoặc bấm vào đây để đăng tải tài liệu</h4>
-              <p className="text-[10px] text-slate-400 mt-1">Định dạng hỗ trợ: PDF, DOCX, XLSX, ZIP. Kích thước tối đa 50MB.</p>
-            </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/70">
+                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                      <FolderOpen size={13} className="text-amber-500" />
+                      <span>Tự động lưu vào: <strong className="text-slate-700">{projectFolderDisplay}</strong></span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={docUploading}
+                        onClick={() => {
+                          setIsDocFormOpen(false);
+                          setSelectedDocFile(null);
+                          setDocUploadError(null);
+                        }}
+                        className="px-3 py-1.5 border border-slate-200 rounded-lg text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={docUploading || !selectedDocFile}
+                        className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {docUploading ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" />
+                            <span>Đang tải lên...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload size={13} />
+                            <span>Xác nhận tải lên</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
 
-            {/* Document list table */}
-            {project.documents.length === 0 ? (
-              <p className="text-slate-400 text-xs italic text-center py-6">Chưa có tài liệu nào tải lên dự án.</p>
-            ) : (
-              <div className="overflow-x-auto">
+              {/* Real Drag & Drop Upload Zone */}
+              <div
+                onClick={() => {
+                  setIsDocFormOpen(true);
+                  setTimeout(() => docFileInputRef.current?.click(), 50);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDocDragOver(true);
+                }}
+                onDragLeave={() => setDocDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDocDragOver(false);
+                  const droppedFile = e.dataTransfer.files?.[0] || null;
+                  if (droppedFile) {
+                    handleSelectDocFile(droppedFile);
+                  }
+                }}
+                className={`border-2 border-dashed p-5 rounded-2xl text-center mb-6 cursor-pointer transition ${
+                  docDragOver
+                    ? "border-blue-500 bg-blue-50/70"
+                    : "border-slate-200 hover:border-blue-400 bg-slate-50/50 hover:bg-slate-50"
+                }`}
+              >
+                <FileUp size={28} className={`mx-auto mb-1.5 ${docDragOver ? "text-blue-600" : "text-slate-400"}`} />
+                <h4 className="font-bold text-slate-700 text-xs">
+                  Kéo thả tệp vào đây hoặc bấm để chọn tệp tải lên
+                </h4>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Hỗ trợ PDF, DOCX, XLSX, PPTX, ZIP, Hình ảnh... Tối đa 50MB • Lưu vào thư mục riêng của dự án.
+                </p>
+              </div>
+
+              {/* Document Table matching exact requested columns: No | Tên tài liệu | Mục đích tài liệu | Ngày cập nhật | Thao tác */}
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 text-slate-400 font-semibold">
-                      <th className="py-2.5">Tên tài liệu</th>
-                      <th className="py-2.5">Phân loại</th>
-                      <th className="py-2.5">Dung lượng</th>
-                      <th className="py-2.5">Ngày tải</th>
-                      <th className="py-2.5">Người tải</th>
-                      <th className="py-2.5 text-right">Thao tác</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold">
+                      <th className="py-3 px-3 w-14 text-center border-r border-slate-200/80">No</th>
+                      <th className="py-3 px-4 border-r border-slate-200/80">Tên tài liệu</th>
+                      <th className="py-3 px-4 border-r border-slate-200/80">Mục đích tài liệu</th>
+                      <th className="py-3 px-4 w-44 border-r border-slate-200/80 whitespace-nowrap">Ngày cập nhật</th>
+                      <th className="py-3 px-4 w-44 text-center whitespace-nowrap">Thao tác</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {project.documents.map((doc) => (
-                      <tr key={doc.id} className="hover:bg-slate-50/50 transition">
-                        <td className="py-3 font-semibold text-slate-800 flex items-center gap-2">
-                          <FileText size={15} className="text-blue-500 shrink-0" />
-                          <span className="truncate max-w-[280px]" title={doc.name}>{doc.name}</span>
-                        </td>
-                        <td className="py-3 text-slate-600">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200/50 font-medium">
-                            {doc.category}
-                          </span>
-                        </td>
-                        <td className="py-3 text-slate-500 font-mono">{doc.size}</td>
-                        <td className="py-3 text-slate-500">{formatDate(doc.uploadedDate)}</td>
-                        <td className="py-3 text-slate-600">{doc.uploader}</td>
-                        <td className="py-3 text-right">
-                          <button
-                            onClick={() => alert(`Bắt đầu tải xuống tệp giả lập: ${doc.name}`)}
-                            className="p-1 hover:text-blue-600 hover:bg-blue-50 rounded text-slate-400 cursor-pointer inline-flex items-center gap-1 font-semibold"
-                            title="Tải về"
-                          >
-                            <Download size={13} />
-                          </button>
+                  <tbody className="divide-y divide-slate-200/70 bg-white">
+                    {project.documents.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-400 text-xs italic">
+                          Chưa có tài liệu nào tải lên dự án.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      project.documents.map((doc, idx) => {
+                        const isReplacing = replacingDocId === doc.id;
+                        const isDeleting = deletingDocId === doc.id;
+                        const isEditingPurpose = editingPurposeDocId === doc.id;
+                        const displayPurpose = doc.purpose || getDefaultPurposeFromCategory(doc.category);
+
+                        return (
+                          <tr key={doc.id} className="hover:bg-slate-50/70 transition">
+                            {/* No */}
+                            <td className="py-3 px-3 text-center font-semibold text-slate-600 border-r border-slate-200/60">
+                              {idx + 1}
+                            </td>
+
+                            {/* Tên tài liệu */}
+                            <td className="py-3 px-4 border-r border-slate-200/60">
+                              <div className="flex items-start gap-2.5">
+                                <FileText size={16} className="text-blue-600 shrink-0 mt-0.5" />
+                                <div className="min-w-0">
+                                  {doc.url ? (
+                                    <a
+                                      href={doc.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="font-semibold text-slate-800 hover:text-blue-600 hover:underline break-all inline-flex items-center gap-1"
+                                      title="Mở xem tài liệu"
+                                    >
+                                      <span>{doc.name}</span>
+                                      <ExternalLink size={11} className="text-slate-400 shrink-0" />
+                                    </a>
+                                  ) : (
+                                    <span className="font-semibold text-slate-800 break-all" title={doc.name}>
+                                      {doc.name}
+                                    </span>
+                                  )}
+                                  <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-2">
+                                    {doc.size && <span className="font-mono">{doc.size}</span>}
+                                    {doc.uploader && <span>• {doc.uploader}</span>}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Mục đích tài liệu */}
+                            <td className="py-3 px-4 text-slate-700 border-r border-slate-200/60">
+                              {isEditingPurpose ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingPurposeValue}
+                                    onChange={(e) => setEditingPurposeValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") handleSaveDocPurpose(doc.id);
+                                      if (e.key === "Escape") setEditingPurposeDocId(null);
+                                    }}
+                                    className="flex-1 px-2 py-1 border border-blue-400 rounded-md text-xs focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveDocPurpose(doc.id)}
+                                    className="p-1 text-emerald-600 hover:bg-emerald-50 rounded cursor-pointer"
+                                    title="Lưu mục đích"
+                                  >
+                                    <Check size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPurposeDocId(null)}
+                                    className="p-1 text-slate-400 hover:bg-slate-100 rounded cursor-pointer"
+                                    title="Hủy"
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2 group">
+                                  <span>{displayPurpose}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPurposeDocId(doc.id);
+                                      setEditingPurposeValue(displayPurpose);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition cursor-pointer shrink-0"
+                                    title="Chỉnh sửa mục đích tài liệu"
+                                  >
+                                    <Edit size={12} />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Ngày cập nhật (thời gian upload) */}
+                            <td className="py-3 px-4 text-slate-600 font-medium whitespace-nowrap border-r border-slate-200/60">
+                              <div className="flex items-center gap-1.5">
+                                <Clock size={12} className="text-slate-400 shrink-0" />
+                                <span>{formatDocDateTime(doc.uploadedDate)}</span>
+                              </div>
+                            </td>
+
+                            {/* Thao tác: Tải xuống / Thay thế / Xóa */}
+                            <td className="py-3 px-3 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadDoc(doc)}
+                                  disabled={isReplacing || isDeleting}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                                  title="Tải xuống tài liệu"
+                                >
+                                  <Download size={12} />
+                                  <span>Tải xuống</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleTriggerReplaceDoc(doc)}
+                                  disabled={isReplacing || isDeleting}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                                  title="Tải tệp mới thay thế tệp hiện tại"
+                                >
+                                  {isReplacing ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                  ) : (
+                                    <RefreshCw size={12} />
+                                  )}
+                                  <span>Thay thế</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteDoc(doc)}
+                                  disabled={isReplacing || isDeleting}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                                  title="Xóa tài liệu"
+                                >
+                                  {isDeleting ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                  ) : (
+                                    <Trash2 size={12} />
+                                  )}
+                                  <span>Xóa</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
 
         {/* TAB 5: DIARY */}
         {activeTab === "diary" && (

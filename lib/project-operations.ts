@@ -34,11 +34,18 @@ export interface ProjectMilestone {
 export interface ProjectDocument {
   id: string;
   name: string;
+  purpose?: string; // Mục đích tài liệu
   type: string; // e.g., "pdf", "docx", "xlsx", "zip", etc.
   size: string;
-  uploadedDate: string;
+  uploadedDate: string; // ISO timestamp thời điểm upload / cập nhật gần nhất
   uploader: string;
   category: 'Contract' | 'Survey' | 'Design' | 'Report' | 'Minutes' | 'Other';
+  url?: string;
+  downloadUrl?: string;
+  driveFileId?: string;
+  provider?: string;
+  folderPath?: string;
+  folderUrl?: string;
 }
 
 export interface ProjectDiaryEntry {
@@ -1698,17 +1705,18 @@ export function updateMilestone(projectId: string, milestoneId: string, updates:
 }
 
 // Document Operations
-export function addDocument(projectId: string, doc: Omit<ProjectDocument, 'id' | 'uploadedDate'>): ProjectDocument | undefined {
+export function addDocument(projectId: string, doc: Omit<ProjectDocument, 'id' | 'uploadedDate'> & { uploadedDate?: string }): ProjectDocument | undefined {
   const projects = getStoredProjects();
   const index = projects.findIndex(p => p.id === projectId);
   if (index === -1) return undefined;
 
   const newDoc: ProjectDocument = {
     ...doc,
-    id: `doc-${Date.now()}`,
-    uploadedDate: new Date().toISOString().split('T')[0]
+    id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    uploadedDate: doc.uploadedDate || new Date().toISOString()
   };
 
+  projects[index].documents = Array.isArray(projects[index].documents) ? projects[index].documents : [];
   projects[index].documents.push(newDoc);
   setStoredProjects(projects);
 
@@ -1716,6 +1724,71 @@ export function addDocument(projectId: string, doc: Omit<ProjectDocument, 'id' |
   saveProjectToSupabase(projects[index]).catch(err => console.warn("Supabase sync addDocument error:", err));
 
   return newDoc;
+}
+
+export async function addDocumentAsync(
+  projectId: string,
+  doc: Omit<ProjectDocument, 'id' | 'uploadedDate'> & { uploadedDate?: string }
+): Promise<ProjectDocument | undefined> {
+  const projects = getStoredProjects();
+  const index = projects.findIndex(p => p.id === projectId);
+  if (index === -1) return undefined;
+
+  const newDoc: ProjectDocument = {
+    ...doc,
+    id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    uploadedDate: doc.uploadedDate || new Date().toISOString()
+  };
+
+  projects[index].documents = Array.isArray(projects[index].documents) ? projects[index].documents : [];
+  projects[index].documents.push(newDoc);
+  setStoredProjects(projects);
+
+  await saveProjectToSupabase(projects[index]);
+  return newDoc;
+}
+
+export async function updateDocumentAsync(
+  projectId: string,
+  docId: string,
+  updates: Partial<Omit<ProjectDocument, 'id'>>
+): Promise<ProjectDocument | undefined> {
+  const projects = getStoredProjects();
+  const pIndex = projects.findIndex(p => p.id === projectId);
+  if (pIndex === -1) return undefined;
+
+  const docs = Array.isArray(projects[pIndex].documents) ? projects[pIndex].documents : [];
+  const dIndex = docs.findIndex(d => d.id === docId);
+  if (dIndex === -1) return undefined;
+
+  docs[dIndex] = {
+    ...docs[dIndex],
+    ...updates
+  };
+  projects[pIndex].documents = docs;
+  setStoredProjects(projects);
+
+  await saveProjectToSupabase(projects[pIndex]);
+  return docs[dIndex];
+}
+
+export async function deleteDocumentAsync(
+  projectId: string,
+  docId: string
+): Promise<boolean> {
+  const projects = getStoredProjects();
+  const pIndex = projects.findIndex(p => p.id === projectId);
+  if (pIndex === -1) return false;
+
+  const docs = Array.isArray(projects[pIndex].documents) ? projects[pIndex].documents : [];
+  const filtered = docs.filter(d => d.id !== docId);
+  if (filtered.length === docs.length) return false;
+
+  projects[pIndex].documents = filtered;
+  setStoredProjects(projects);
+
+  await saveProjectToSupabase(projects[pIndex]);
+  return true;
 }
 
 // Diary Operations
