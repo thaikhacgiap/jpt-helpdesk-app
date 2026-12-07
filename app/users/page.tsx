@@ -5,6 +5,8 @@ import { useSearchParams } from "next/navigation";
 import MainLayout from "@/components/layout/main-layout";
 import Header from "@/components/layout/header";
 import GroupPermissions from "@/components/system/group-permissions";
+import AccessStatus from "@/components/system/access-status";
+import { subscribeOnlineUsers } from "@/lib/presence-service";
 import { 
   fetchUsers, 
   createUser, 
@@ -46,7 +48,8 @@ import {
   User,
   Settings,
   Server,
-  ShieldCheck
+  ShieldCheck,
+  Activity
 } from "lucide-react";
 
 const SYSTEM_NAV_TABS = [
@@ -83,16 +86,26 @@ const PERMISSION_LABELS: Record<string, string> = {
 
 function UsersPageContent() {
   const searchParams = useSearchParams();
-  const [activeSubTab, setActiveSubTab] = useState<"users" | "groups">(() => {
-    return searchParams.get("tab") === "groups" ? "groups" : "users";
+  const [activeSubTab, setActiveSubTab] = useState<"users" | "groups" | "access">(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "groups" || tab === "access") return tab;
+    return "users";
   });
+  const [onlineCount, setOnlineCount] = useState<number>(0);
 
   useEffect(() => {
     const tabParam = searchParams.get("tab");
-    if (tabParam === "groups" || tabParam === "users") {
+    if (tabParam === "groups" || tabParam === "users" || tabParam === "access") {
       setActiveSubTab(tabParam);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeOnlineUsers((onlineList) => {
+      setOnlineCount(onlineList.length);
+    });
+    return () => unsubscribe();
+  }, []);
 
   const [users, setUsers] = useState<SystemUser[]>([]);
   const [groups, setGroups] = useState<UserGroup[]>([]);
@@ -515,7 +528,7 @@ function UsersPageContent() {
         navTabs={currentUser?.role === "Admin" ? SYSTEM_NAV_TABS : SYSTEM_NAV_TABS.filter(t => t.href !== "/settings")}
       />
 
-      {/* Sub Tabs: Người dùng & Phân quyền nhóm */}
+      {/* Sub Tabs: Người dùng, Phân quyền nhóm & Tình trạng truy cập */}
       <div className="flex border-b border-slate-200 mb-6 gap-2">
         <button
           type="button"
@@ -541,10 +554,28 @@ function UsersPageContent() {
           <Shield size={15} />
           <span>Phân quyền nhóm</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab("access")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all cursor-pointer ${
+            activeSubTab === "access" 
+              ? "border-blue-600 text-blue-600 font-extrabold" 
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          <Activity size={15} />
+          <span>Tình trạng truy cập</span>
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            {onlineCount}
+          </span>
+        </button>
       </div>
 
       {activeSubTab === "groups" ? (
         <GroupPermissions />
+      ) : activeSubTab === "access" ? (
+        <AccessStatus />
       ) : (
         <>
           {/* KPI Stats */}

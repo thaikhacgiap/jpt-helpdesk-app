@@ -11,6 +11,7 @@ export interface UserSession {
   phone?: string;
   customerId?: string; // Associated customer ID from customers table
   permissions?: string[]; // Paths authorized, e.g., ["/dashboard", "/requests"]
+  loginAt?: string; // Timestamp when the user started the current session
 }
 
 export interface SystemUser {
@@ -236,11 +237,16 @@ export async function login(email: string, password?: string): Promise<{ success
     department: userData.department,
     phone: userData.phone,
     customerId: userData.customer_id,
-    permissions: groupData ? groupData.permissions : []
+    permissions: groupData ? groupData.permissions : [],
+    loginAt: new Date().toISOString()
   };
 
   if (isClient()) {
     localStorage.setItem("jpt_auth_session", JSON.stringify(session));
+    try {
+      sessionStorage.setItem("jpt_presence_started_at", session.loginAt!);
+      window.dispatchEvent(new Event("jpt-auth-change"));
+    } catch {}
   }
   
   // Log successful login
@@ -251,6 +257,10 @@ export async function login(email: string, password?: string): Promise<{ success
 export function logout(): void {
   if (isClient()) {
     localStorage.removeItem("jpt_auth_session");
+    try {
+      sessionStorage.removeItem("jpt_presence_started_at");
+      window.dispatchEvent(new Event("jpt-auth-change"));
+    } catch {}
   }
 }
 
