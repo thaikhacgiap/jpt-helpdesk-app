@@ -243,6 +243,7 @@ export async function login(email: string, password?: string): Promise<{ success
 
   if (isClient()) {
     localStorage.setItem("jpt_auth_session", JSON.stringify(session));
+    localStorage.setItem("jpt_last_activity_at", String(Date.now()));
     try {
       sessionStorage.setItem("jpt_presence_started_at", session.loginAt!);
       window.dispatchEvent(new Event("jpt-auth-change"));
@@ -257,6 +258,7 @@ export async function login(email: string, password?: string): Promise<{ success
 export function logout(): void {
   if (isClient()) {
     localStorage.removeItem("jpt_auth_session");
+    localStorage.removeItem("jpt_last_activity_at");
     try {
       sessionStorage.removeItem("jpt_presence_started_at");
       window.dispatchEvent(new Event("jpt-auth-change"));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { login } from "@/lib/auth-operations";
 import {
@@ -23,7 +23,17 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [idleNotice, setIdleNotice] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("reason") === "idle") {
+        setIdleNotice(true);
+      }
+    }
+  }, []);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -559,6 +569,26 @@ export default function LoginPage() {
             </div>
             <h2>Chào mừng trở lại!</h2>
             <p className="login-sub">Vui lòng đăng nhập để tiếp tục</p>
+
+            {/* Idle Timeout Notice */}
+            {idleNotice && !error && (
+              <div style={{
+                marginBottom: '18px',
+                padding: '12px 14px',
+                borderRadius: '12px',
+                background: 'rgba(245, 158, 11, 0.15)',
+                border: '1px solid rgba(245, 158, 11, 0.38)',
+                color: '#FDE68A',
+                fontSize: '12.5px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                lineHeight: 1.45
+              }}>
+                <Clock size={15} style={{ color: '#F59E0B', flexShrink: 0 }} />
+                <span>Phiên đăng nhập đã tự động kết thúc do không có thao tác trong vòng 1 giờ. Vui lòng đăng nhập lại.</span>
+              </div>
+            )}
 
             {/* Error Message */}
             {error && (
