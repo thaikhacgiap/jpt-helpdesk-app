@@ -14,6 +14,8 @@ import {
 
 import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
+import { fetchCustomers } from "@/lib/customer-operations";
+import { withCache, invalidateCache } from "@/lib/cache";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import MaintenanceColumnConfigModal, {
@@ -629,17 +631,25 @@ export default function MaintenancePage() {
     creatorName: "",
   });
 
-  const loadTickets = async () => {
+  const loadTickets = async (forceRefresh: boolean = false) => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from("tickets")
-        .select("*, customer:customers(id, name, code)")
-        .or("tt_type.ilike.maintenance,ticket_id.ilike.BTR-%")
-        .order("created_at", { ascending: false });
-      if (error) {
-        console.error("Error loading maintenance tickets:", error);
-      }
+      const data = await withCache<any[]>(
+        "maintenance:tickets",
+        async () => {
+          const { data: rows, error } = await supabase
+            .from("tickets")
+            .select("*, customer:customers(id, name, code)")
+            .or("tt_type.ilike.maintenance,ticket_id.ilike.BTR-%")
+            .order("created_at", { ascending: false });
+          if (error) {
+            console.error("Error loading maintenance tickets:", error);
+          }
+          return rows || [];
+        },
+        120, // Cache 2 phút
+        forceRefresh
+      );
       setTickets(data || []);
     } catch (err) {
       console.error("Error loading maintenance tickets:", err);
@@ -650,11 +660,9 @@ export default function MaintenancePage() {
 
   const loadReferenceData = async () => {
     try {
-      const { data: custData } = await supabase
-        .from("customers")
-        .select("id, code, name")
-        .order("name", { ascending: true });
-      setCustomers(custData || []);
+      const custData = await fetchCustomers();
+      const sortedCust = [...(custData || [])].sort((a, b) => (a.name || "").localeCompare(b.name || "", "vi"));
+      setCustomers(sortedCust);
 
       const contrData = await fetchContracts();
       setAllContracts(contrData || []);
@@ -775,7 +783,10 @@ export default function MaintenancePage() {
     if (!window.confirm("Bạn có chắc chắn muốn xóa kế hoạch này?")) return;
     try {
       await supabase.from("tickets").delete().eq("id", id);
-      loadTickets();
+      invalidateCache("maintenance");
+      invalidateCache("tickets");
+      invalidateCache("dashboard");
+      loadTickets(true);
     } catch (err) {
       console.error("Error deleting plan:", err);
     }
@@ -847,6 +858,9 @@ export default function MaintenancePage() {
           }]);
       }
 
+      invalidateCache("maintenance");
+      invalidateCache("tickets");
+      invalidateCache("dashboard");
       setIsModalOpen(false);
       setEditingPlan(null);
       setForm({

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { logOperation } from "./logger";
+import { withCache, invalidateCache } from "./cache";
 
 export interface UserSession {
   email: string;
@@ -126,50 +127,64 @@ function isClient() {
   return typeof window !== 'undefined';
 }
 
-// Group Fetch/Save operations
-export async function fetchGroups(): Promise<UserGroup[]> {
-  const { data, error } = await supabase
-    .from("user_groups")
-    .select("*")
-    .order("name", { ascending: true });
-  
-  if (error) {
-    console.error("Error fetching user groups:", error);
-    return SEED_GROUPS;
-  }
-  return data || [];
+// Group Fetch/Save operations (5-Minute Cache)
+export async function fetchGroups(forceRefresh: boolean = false): Promise<UserGroup[]> {
+  return withCache<UserGroup[]>(
+    "auth_groups:all",
+    async () => {
+      const { data, error } = await supabase
+        .from("user_groups")
+        .select("*")
+        .order("name", { ascending: true });
+      
+      if (error) {
+        console.error("Error fetching user groups:", error);
+        return SEED_GROUPS;
+      }
+      return data || [];
+    },
+    300,
+    forceRefresh
+  );
 }
 
 export function setStoredGroups(groups: UserGroup[]) {
   // Deprecated - groups now saved directly to Supabase via createGroup/updateGroup/deleteGroup
 }
 
-// User Fetch/Save operations
-export async function fetchUsers(): Promise<SystemUser[]> {
-  const { data, error } = await supabase
-    .from("system_users")
-    .select("*")
-    .order("created_at", { ascending: true });
-  
-  if (error) {
-    console.error("Error fetching system users:", error);
-    return SEED_USERS;
-  }
+// User Fetch/Save operations (5-Minute Cache)
+export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemUser[]> {
+  return withCache<SystemUser[]>(
+    "auth_users:all",
+    async () => {
+      const { data, error } = await supabase
+        .from("system_users")
+        .select("*")
+        .order("created_at", { ascending: true });
+      
+      if (error) {
+        console.error("Error fetching system users:", error);
+        return SEED_USERS;
+      }
 
-  return (data || []).map(u => ({
-    id: u.id,
-    email: u.email,
-    name: u.name,
-    phone: u.phone,
-    role: u.role,
-    roleLabel: u.role_label,
-    department: u.department,
-    active: u.active,
-    password: u.password,
-    groupId: u.group_id,
-    customerId: u.customer_id,
-    created_at: u.created_at
-  }));
+      return (data || []).map(u => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        phone: u.phone,
+        role: u.role,
+        roleLabel: u.role_label,
+        department: u.department,
+        active: u.active,
+        password: u.password,
+        groupId: u.group_id,
+        customerId: u.customer_id,
+        created_at: u.created_at
+      }));
+    },
+    300,
+    forceRefresh
+  );
 }
 
 export function setStoredUsers(users: SystemUser[]) {
@@ -329,6 +344,7 @@ export async function createUser(data: Omit<SystemUser, 'id' | 'role' | 'roleLab
     return { success: false, error: "Lỗi hệ thống khi tạo tài khoản." };
   }
 
+  invalidateCache("auth_users");
   logOperation("Tạo người dùng", `Đã tạo tài khoản ${newUser.name} (${newUser.email}) với vai trò ${roleLabel}.`);
   return { success: true };
 }
@@ -344,6 +360,7 @@ export async function deleteUser(id: string): Promise<{ success: boolean; error?
     return { success: false, error: "Lỗi hệ thống khi xóa tài khoản." };
   }
   
+  invalidateCache("auth_users");
   logOperation("Xóa người dùng", `Đã xóa người dùng có ID ${id}.`);
   return { success: true };
 }
@@ -369,6 +386,7 @@ export async function toggleUserLock(id: string): Promise<{ success: boolean; er
     return { success: false, error: "Lỗi hệ thống khi thay đổi trạng thái tài khoản." };
   }
   
+  invalidateCache("auth_users");
   logOperation(
     !data.active ? "Mở khóa người dùng" : "Khóa người dùng",
     `Đã ${!data.active ? "mở khóa" : "khóa"} tài khoản người dùng ID ${id}.`
@@ -387,6 +405,7 @@ export async function resetUserPassword(id: string, newPassword: string): Promis
     return { success: false, error: "Lỗi hệ thống khi đặt lại mật khẩu." };
   }
   
+  invalidateCache("auth_users");
   logOperation("Đặt lại mật khẩu", `Đã đặt lại mật khẩu của người dùng ID ${id}.`);
   return { success: true };
 }
@@ -456,6 +475,7 @@ export async function updateUserRole(
     }
   }
 
+  invalidateCache("auth_users");
   logOperation("Thay đổi quyền người dùng", `Đã cập nhật quyền hạn cho người dùng ID ${id} sang nhóm "${groupData.name}" (${groupData.role}).`);
   return { success: true };
 }
@@ -527,6 +547,7 @@ export async function updateUser(
     }
   }
 
+  invalidateCache("auth_users");
   logOperation("Cập nhật thông tin người dùng", `Đã cập nhật thông tin tài khoản người dùng ID ${id}.`);
   return { success: true };
 }
@@ -560,6 +581,7 @@ export async function createGroup(data: Omit<UserGroup, 'id'>): Promise<{ succes
     return { success: false, error: "Lỗi hệ thống khi tạo nhóm phân quyền." };
   }
 
+  invalidateCache("auth_groups");
   logOperation("Tạo nhóm phân quyền", `Đã tạo nhóm phân quyền mới "${newGroup.name}".`);
   return { success: true, group: newGroup };
 }
@@ -575,6 +597,7 @@ export async function updateGroup(id: string, updates: Partial<UserGroup>): Prom
     return { success: false, error: "Lỗi hệ thống khi cập nhật nhóm." };
   }
 
+  invalidateCache("auth_groups");
   logOperation("Cập nhật nhóm phân quyền", `Đã cấu hình lại quyền hạn cho nhóm ID ${id}.`);
   const { data: updatedGroup } = await supabase
     .from("user_groups")
@@ -614,6 +637,7 @@ export async function deleteGroup(id: string): Promise<{ success: boolean; error
     return { success: false, error: "Lỗi hệ thống khi xóa nhóm." };
   }
 
+  invalidateCache("auth_groups");
   logOperation("Xóa nhóm phân quyền", `Đã xóa nhóm phân quyền ID ${id}.`);
   return { success: true };
 }

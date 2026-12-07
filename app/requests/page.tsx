@@ -26,6 +26,7 @@ import AttachmentUploader from "@/components/common/attachment-uploader";
 import { AttachedFile } from "@/lib/storage-service";
 import { getCurrentUser } from "@/lib/auth-operations";
 import { supabase } from "@/lib/supabase";
+import { invalidateCache } from "@/lib/cache";
 import { 
   Search, 
   Plus, 
@@ -699,6 +700,12 @@ export default function RequestsPage() {
           const isPortal = ticketId.startsWith("TH-") || ticketId.startsWith("CR-");
 
           if (!isSRorTR && !isPortal) return;
+
+          invalidateCache("requests");
+          invalidateCache("portal_tickets");
+          invalidateCache("tickets");
+          invalidateCache("sidebar");
+          invalidateCache("dashboard");
 
           // 1. Handle Service Requests (SR-) and Task Requests (TR-)
           if (isSRorTR) {

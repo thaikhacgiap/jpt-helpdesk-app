@@ -8,6 +8,7 @@ import { fetchProjects, Project } from "@/lib/project-operations";
 import { fetchRequests, RequestTask } from "@/lib/request-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import { supabase } from "@/lib/supabase";
+import { withCache } from "@/lib/cache";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, Legend, AreaChart, Area
@@ -48,10 +49,17 @@ export default function DashboardPage() {
         const nsData = await fetchNhanSu();
         setNhanSuList(nsData || []);
 
-        const { data: ticketsData } = await supabase
-          .from("tickets")
-          .select("*, customer:customers(id, name)")
-          .order("created_at", { ascending: false });
+        const ticketsData = await withCache<any[]>(
+          "dashboard:tickets_with_customer",
+          async () => {
+            const { data: rows } = await supabase
+              .from("tickets")
+              .select("*, customer:customers(id, name)")
+              .order("created_at", { ascending: false });
+            return rows || [];
+          },
+          120
+        );
 
         setTickets(ticketsData || []);
       } catch (err) {

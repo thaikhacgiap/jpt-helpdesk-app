@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { withCache, invalidateCache } from '@/lib/cache'
 
 export interface Contact {
   id: string
@@ -38,42 +39,56 @@ export async function generateNextContactCode(): Promise<string> {
   return `CTC-${String(max + 1).padStart(3, '0')}`
 }
 
-// ─── Fetch all (Uncapped with Chunked Pagination) ───────────
-export async function fetchContacts(): Promise<Contact[]> {
-  const PAGE_SIZE = 1000;
-  let allData: Contact[] = [];
-  let from = 0;
+// ─── Fetch all (Uncapped with Chunked Pagination & 10-Minute Cache) ───────────
+export async function fetchContacts(forceRefresh: boolean = false): Promise<Contact[]> {
+  return withCache<Contact[]>(
+    'contacts:all',
+    async () => {
+      const PAGE_SIZE = 1000;
+      let allData: Contact[] = [];
+      let from = 0;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from('contacts')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .range(from, from + PAGE_SIZE - 1);
+      while (true) {
+        const { data, error } = await supabase
+          .from('contacts')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
 
-    if (error) {
-      console.error('fetchContacts error:', JSON.stringify(error));
-      break;
-    }
+        if (error) {
+          console.error('fetchContacts error:', JSON.stringify(error));
+          break;
+        }
 
-    if (!data || data.length === 0) break;
-    allData = allData.concat(data);
-    if (data.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
+        if (!data || data.length === 0) break;
+        allData = allData.concat(data);
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
 
-  return allData;
+      return allData;
+    },
+    600,
+    forceRefresh
+  );
 }
 
-// ─── Fetch by customer code ──────────────────────────────────
-export async function fetchContactsByCustomerCode(customerCode: string): Promise<Contact[]> {
-  const { data, error } = await supabase
-    .from('contacts')
-    .select('*')
-    .eq('customer_code', customerCode)
-    .order('created_at', { ascending: false })
-  if (error) { console.error('fetchContactsByCustomer:', JSON.stringify(error)); return [] }
-  return data || []
+// ─── Fetch by customer code (10-Minute Cache) ────────────────
+export async function fetchContactsByCustomerCode(customerCode: string, forceRefresh: boolean = false): Promise<Contact[]> {
+  return withCache<Contact[]>(
+    `contacts:customer:${customerCode}`,
+    async () => {
+      const { data, error } = await supabase
+        .from('contacts')
+        .select('*')
+        .eq('customer_code', customerCode)
+        .order('created_at', { ascending: false })
+      if (error) { console.error('fetchContactsByCustomer:', JSON.stringify(error)); return [] }
+      return data || []
+    },
+    600,
+    forceRefresh
+  );
 }
 
 // ─── Create ──────────────────────────────────────────────────
@@ -97,6 +112,7 @@ export async function createContact(formData: any): Promise<{ success: boolean; 
       console.error('createContact:', JSON.stringify(error))
       return { success: false, error: error.message }
     }
+    invalidateCache('contacts')
     return { success: true, code }
   } catch (e) {
     return { success: false, error: String(e) }
@@ -126,6 +142,7 @@ export async function updateContact(id: string, formData: any): Promise<{ succes
       console.error('updateContact:', JSON.stringify(error))
       return { success: false, error: error.message }
     }
+    invalidateCache('contacts')
     return { success: true }
   } catch (e) {
     return { success: false, error: String(e) }
@@ -144,6 +161,7 @@ export async function deleteContact(id: string): Promise<{ success: boolean; err
       return { success: false, error: error.message }
     }
     if (count === 0) return { success: false, error: 'Không tìm thấy liên hệ.' }
+    invalidateCache('contacts')
     return { success: true }
   } catch (e) {
     return { success: false, error: String(e) }
@@ -204,6 +222,7 @@ export async function upsertContactFromImport(
         .eq('id', existingId)
 
       if (error) return { success: false, error: error.message }
+      invalidateCache('contacts')
       return { success: true, action: 'updated' }
     } else {
       const finalCode = code || await generateNextContactCode()
@@ -226,6 +245,7 @@ export async function upsertContactFromImport(
         }])
 
       if (error) return { success: false, error: error.message }
+      invalidateCache('contacts')
       return { success: true, action: 'created' }
     }
   } catch (err: any) {

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Search, ChevronDown, Check, X, Loader2, ArrowUpRight, Wrench, FileText } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
+import { withCache } from "@/lib/cache";
 
 export interface MaintenanceOption {
   id: string;
@@ -27,60 +28,67 @@ export interface MaintenanceSearchSelectProps {
   dropdownPosition?: "fixed" | "absolute";
 }
 
-export async function fetchAllMaintenanceOptions(): Promise<MaintenanceOption[]> {
-  const options: MaintenanceOption[] = [];
-  const seenCodes = new Set<string>();
+export async function fetchAllMaintenanceOptions(forceRefresh: boolean = false): Promise<MaintenanceOption[]> {
+  return withCache<MaintenanceOption[]>(
+    "maintenance:search_options",
+    async () => {
+      const options: MaintenanceOption[] = [];
+      const seenCodes = new Set<string>();
 
-  // 1. Fetch maintenance plans (BTR-) from tickets table
-  try {
-    const { data: btrTickets, error } = await supabase
-      .from("tickets")
-      .select("id, ticket_id, title, customer_name, contract_no, created_at")
-      .or("ticket_id.ilike.BTR-%,tt_type.ilike.maintenance")
-      .order("created_at", { ascending: false });
+      // 1. Fetch maintenance plans (BTR-) from tickets table
+      try {
+        const { data: btrTickets, error } = await supabase
+          .from("tickets")
+          .select("id, ticket_id, title, customer_name, contract_no, created_at")
+          .or("ticket_id.ilike.BTR-%,tt_type.ilike.maintenance")
+          .order("created_at", { ascending: false });
 
-    if (!error && btrTickets) {
-      btrTickets.forEach((t) => {
-        const code = (t.ticket_id || "").trim();
-        if (code && !seenCodes.has(code.toUpperCase())) {
-          seenCodes.add(code.toUpperCase());
-          options.push({
-            id: t.id,
-            code: code,
-            title: t.title || "Kế hoạch bảo trì",
-            customerName: t.customer_name || undefined,
-            contractNo: t.contract_no || undefined,
-            type: "plan",
+        if (!error && btrTickets) {
+          btrTickets.forEach((t) => {
+            const code = (t.ticket_id || "").trim();
+            if (code && !seenCodes.has(code.toUpperCase())) {
+              seenCodes.add(code.toUpperCase());
+              options.push({
+                id: t.id,
+                code: code,
+                title: t.title || "Kế hoạch bảo trì",
+                customerName: t.customer_name || undefined,
+                contractNo: t.contract_no || undefined,
+                type: "plan",
+              });
+            }
           });
         }
-      });
-    }
-  } catch (err) {
-    console.error("Error fetching maintenance plans:", err);
-  }
-
-  // 2. Fetch contracts from contracts table
-  try {
-    const contracts = await fetchContracts().catch(() => []);
-    contracts.forEach((c) => {
-      const code = (c.contract_no || c.code || "").trim();
-      if (code && !seenCodes.has(code.toUpperCase())) {
-        seenCodes.add(code.toUpperCase());
-        options.push({
-          id: c.id,
-          code: code,
-          title: c.name || c.service || "Hợp đồng bảo trì / dịch vụ",
-          customerName: c.customer || c.customer_name || undefined,
-          contractNo: code,
-          type: "contract",
-        });
+      } catch (err) {
+        console.error("Error fetching maintenance plans:", err);
       }
-    });
-  } catch (err) {
-    console.error("Error fetching contracts for maintenance:", err);
-  }
 
-  return options;
+      // 2. Fetch contracts from contracts table
+      try {
+        const contracts = await fetchContracts().catch(() => []);
+        contracts.forEach((c) => {
+          const code = (c.contract_no || c.code || "").trim();
+          if (code && !seenCodes.has(code.toUpperCase())) {
+            seenCodes.add(code.toUpperCase());
+            options.push({
+              id: c.id,
+              code: code,
+              title: c.name || c.service || "Hợp đồng bảo trì / dịch vụ",
+              customerName: c.customer || c.customer_name || undefined,
+              contractNo: code,
+              type: "contract",
+            });
+          }
+        });
+      } catch (err) {
+        console.error("Error fetching contracts for maintenance:", err);
+      }
+
+      return options;
+    },
+    300, // Cache 5 phút
+    forceRefresh
+  );
 }
 
 export default function MaintenanceSearchSelect({

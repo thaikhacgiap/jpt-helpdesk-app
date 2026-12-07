@@ -26,6 +26,7 @@ import {
 
 import { fetchRequests } from "@/lib/request-operations";
 import { getTicketRequestCode } from "@/lib/ticket-operations";
+import { withCache } from "@/lib/cache";
 import UserProfileModal from "@/components/user/user-profile-modal";
 
 interface MenuItemProps {
@@ -45,63 +46,86 @@ export default function Sidebar() {
 
   useEffect(() => {
     const fetchCounts = async () => {
+      // Skip polling when tab is hidden in the background to save Supabase Egress
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+
       try {
-        // 1. Fetch tickets from Supabase for customer requests
-        const { data, error } = await supabase
-          .from("tickets")
-          .select("ticket_id, tt_type, tt_status, request_code, document_link, remark");
-        
-        let pendingCustomer = 0;
-        if (!error && data) {
-          // Identify tickets that have already progressed beyond 'New'
-          const activeTicketCodes = new Set<string>();
-          data.forEach((t) => {
-            const tid = (t.ticket_id || '').toUpperCase();
-            if (tid.startsWith('TK-')) {
-              const st = (t.tt_status || '').toLowerCase().trim();
-              if (st !== 'new' && st !== 'chờ tiếp nhận') {
-                const rc = getTicketRequestCode(t);
-                if (rc) {
-                  const upper = rc.toUpperCase();
-                  activeTicketCodes.add(upper);
-                  activeTicketCodes.add(upper.replace(/^CR-/, 'TH-'));
-                  activeTicketCodes.add(upper.replace(/^TH-/, 'CR-'));
+        const totalPending = await withCache<number>(
+          "sidebar:pending_counts",
+          async () => {
+            // 1. Fetch tickets from Supabase for customer requests
+            const { data, error } = await supabase
+              .from("tickets")
+              .select("ticket_id, tt_type, tt_status, request_code, document_link, remark");
+
+            let pendingCustomer = 0;
+            if (!error && data) {
+              // Identify tickets that have already progressed beyond 'New'
+              const activeTicketCodes = new Set<string>();
+              data.forEach((t) => {
+                const tid = (t.ticket_id || '').toUpperCase();
+                if (tid.startsWith('TK-')) {
+                  const st = (t.tt_status || '').toLowerCase().trim();
+                  if (st !== 'new' && st !== 'chờ tiếp nhận') {
+                    const rc = getTicketRequestCode(t);
+                    if (rc) {
+                      const upper = rc.toUpperCase();
+                      activeTicketCodes.add(upper);
+                      activeTicketCodes.add(upper.replace(/^CR-/, 'TH-'));
+                      activeTicketCodes.add(upper.replace(/^TH-/, 'CR-'));
+                    }
+                  }
                 }
-              }
+              });
+
+              pendingCustomer = data.filter((t) => {
+                const tid = (t.ticket_id || '').toUpperCase();
+                if (tid.startsWith('CR-') || tid.startsWith('TH-')) {
+                  const st = (t.tt_status || '').toLowerCase().trim();
+                  const isRawPending = st === 'new' || st === 'chờ tiếp nhận';
+                  if (!isRawPending) return false;
+                  // If an active ticket exists for this request, it is NOT pending
+                  if (activeTicketCodes.has(tid)) return false;
+                  if (t.document_link && t.document_link.toUpperCase().startsWith('TK-')) return false;
+                  return true;
+                }
+                return false;
+              }).length;
             }
-          });
 
-          pendingCustomer = data.filter((t) => {
-            const tid = (t.ticket_id || '').toUpperCase();
-            if (tid.startsWith('CR-') || tid.startsWith('TH-')) {
-              const st = (t.tt_status || '').toLowerCase().trim();
-              const isRawPending = st === 'new' || st === 'chờ tiếp nhận';
-              if (!isRawPending) return false;
-              // If an active ticket exists for this request, it is NOT pending
-              if (activeTicketCodes.has(tid)) return false;
-              if (t.document_link && t.document_link.toUpperCase().startsWith('TK-')) return false;
-              return true;
-            }
-            return false;
-          }).length;
-        }
+            // 2. Internal Service requests & Task requests (uses cached fetchRequests)
+            const localRequests = await fetchRequests();
+            const pendingInternal = (localRequests || []).filter(
+              (r) => r.status === 'New' || (r.status as string) === 'Chờ tiếp nhận'
+            ).length;
 
-        // 2. Internal Service requests & Task requests
-        const localRequests = await fetchRequests();
-        const pendingInternal = (localRequests || []).filter(
-          (r) => r.status === 'New' || (r.status as string) === 'Chờ tiếp nhận'
-        ).length;
+            // Total of all 3 parts (Customer + Service + Task)
+            return pendingCustomer + pendingInternal;
+          },
+          60 // Cache 60 giây để giảm tải Egress cho Supabase
+        );
 
-        // Total of all 3 parts (Customer + Service + Task)
-        setPendingRequestsCount(pendingCustomer + pendingInternal);
+        setPendingRequestsCount(totalPending);
       } catch (err) {
         console.error("Error fetching counts:", err);
       }
     };
 
     fetchCounts();
-    const interval = setInterval(fetchCounts, 5000);
-    return () => clearInterval(interval);
+    const interval = setInterval(fetchCounts, 60000); // 60 giây thay vì 5 giây
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        fetchCounts();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, []);
 
   const menuItemClass = ({ isActive }: MenuItemProps) =>

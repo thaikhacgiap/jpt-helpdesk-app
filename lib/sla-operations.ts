@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { withCache, invalidateCache } from "./cache";
 
 export interface SLASetting {
   id: string;
@@ -139,38 +140,45 @@ export const DEFAULT_SLA_SETTINGS: SLASetting[] = [
   }
 ];
 
-export async function fetchSLASettings(): Promise<SLASetting[]> {
-  try {
-    const { data, error } = await supabase
-      .from("sla_settings")
-      .select("*")
-      .order("sla_id", { ascending: true });
+export async function fetchSLASettings(forceRefresh: boolean = false): Promise<SLASetting[]> {
+  return withCache<SLASetting[]>(
+    "sla_settings:all",
+    async () => {
+      try {
+        const { data, error } = await supabase
+          .from("sla_settings")
+          .select("*")
+          .order("sla_id", { ascending: true });
 
-    if (!error && data && data.length > 0) {
-      if (typeof window !== "undefined") {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
-      }
-      return data as SLASetting[];
-    }
-  } catch (err) {
-    console.warn("fetchSLASettings Supabase query warning:", err);
-  }
-
-  // Fallback to local storage or defaults
-  if (typeof window !== "undefined") {
-    try {
-      const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (!error && data && data.length > 0) {
+          if (typeof window !== "undefined") {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+          }
+          return data as SLASetting[];
         }
+      } catch (err) {
+        console.warn("fetchSLASettings Supabase query warning:", err);
       }
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(DEFAULT_SLA_SETTINGS));
-    } catch {}
-  }
 
-  return DEFAULT_SLA_SETTINGS;
+      // Fallback to local storage or defaults
+      if (typeof window !== "undefined") {
+        try {
+          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              return parsed;
+            }
+          }
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(DEFAULT_SLA_SETTINGS));
+        } catch {}
+      }
+
+      return DEFAULT_SLA_SETTINGS;
+    },
+    600, // Cache 10 phút
+    forceRefresh
+  );
 }
 
 export async function generateSlaId(): Promise<string> {
@@ -230,6 +238,7 @@ export async function saveSLASetting(sla: Partial<SLASetting>): Promise<{ succes
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updatedList));
     }
 
+    invalidateCache("sla_settings");
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -249,6 +258,7 @@ export async function deleteSLASetting(id: string): Promise<{ success: boolean; 
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(filtered));
     }
 
+    invalidateCache("sla_settings");
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };

@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { generateNextPortalTicketId } from "@/lib/ticket-operations";
+import { withCache, invalidateCache } from "@/lib/cache";
 
 export interface ServiceTicket {
   id: string;
@@ -31,66 +32,80 @@ export interface DashboardStats {
   average_resolution_time: number | null;
 }
 
-// Fetch tickets for a specific customer
-export async function fetchCustomerTickets(customerId: string): Promise<ServiceTicket[]> {
-  const { data, error } = await supabase
-    .from("tickets")
-    .select("*")
-    .eq("customer_id", customerId)
-    .order("created_at", { ascending: false });
+// Fetch tickets for a specific customer (2-minute Cache)
+export async function fetchCustomerTickets(customerId: string, forceRefresh: boolean = false): Promise<ServiceTicket[]> {
+  return withCache<ServiceTicket[]>(
+    `portal_tickets:customer:${customerId}`,
+    async () => {
+      const { data, error } = await supabase
+        .from("tickets")
+        .select("*")
+        .eq("customer_id", customerId)
+        .order("created_at", { ascending: false });
 
-  if (error) throw error;
-  return data || [];
+      if (error) throw error;
+      return data || [];
+    },
+    120,
+    forceRefresh
+  );
 }
 
-// Get dashboard statistics for a customer
-export async function getDashboardStats(customerId: string): Promise<DashboardStats> {
-  const { data, error } = await supabase
-    .from("tickets")
-    .select("*")
-    .eq("customer_id", customerId);
+// Get dashboard statistics for a customer (2-minute Cache)
+export async function getDashboardStats(customerId: string, forceRefresh: boolean = false): Promise<DashboardStats> {
+  return withCache<DashboardStats>(
+    `portal_tickets:stats:${customerId}`,
+    async () => {
+      const { data, error } = await supabase
+        .from("tickets")
+        .select("*")
+        .eq("customer_id", customerId);
 
-  if (error) throw error;
+      if (error) throw error;
 
-  const tickets = data || [];
-  const total_tickets = tickets.length;
+      const tickets = data || [];
+      const total_tickets = tickets.length;
 
-  // Count by status
-  const tickets_by_status: Record<string, number> = {};
-  tickets.forEach(ticket => {
-    const status = ticket.tt_status || "Unknown";
-    tickets_by_status[status] = (tickets_by_status[status] || 0) + 1;
-  });
+      // Count by status
+      const tickets_by_status: Record<string, number> = {};
+      tickets.forEach(ticket => {
+        const status = ticket.tt_status || "Unknown";
+        tickets_by_status[status] = (tickets_by_status[status] || 0) + 1;
+      });
 
-  // Count by priority
-  const tickets_by_priority: Record<string, number> = {};
-  tickets.forEach(ticket => {
-    const priority = ticket.priority || "Unknown";
-    tickets_by_priority[priority] = (tickets_by_priority[priority] || 0) + 1;
-  });
+      // Count by priority
+      const tickets_by_priority: Record<string, number> = {};
+      tickets.forEach(ticket => {
+        const priority = ticket.priority || "Unknown";
+        tickets_by_priority[priority] = (tickets_by_priority[priority] || 0) + 1;
+      });
 
-  // Count resolved tickets
-  const total_resolved = tickets.filter(t => t.tt_status === "Resolved" || t.tt_status === "Closed").length;
+      // Count resolved tickets
+      const total_resolved = tickets.filter(t => t.tt_status === "Resolved" || t.tt_status === "Closed").length;
 
-  // Calculate average resolution time (in hours)
-  let average_resolution_time: number | null = null;
-  const resolvedTickets = tickets.filter(t => t.end_time && t.start_time);
-  if (resolvedTickets.length > 0) {
-    const totalTime = resolvedTickets.reduce((sum, ticket) => {
-      const start = new Date(ticket.start_time).getTime();
-      const end = new Date(ticket.end_time!).getTime();
-      return sum + (end - start);
-    }, 0);
-    average_resolution_time = Math.round(totalTime / resolvedTickets.length / (1000 * 60 * 60)); // Convert to hours
-  }
+      // Calculate average resolution time (in hours)
+      let average_resolution_time: number | null = null;
+      const resolvedTickets = tickets.filter(t => t.end_time && t.start_time);
+      if (resolvedTickets.length > 0) {
+        const totalTime = resolvedTickets.reduce((sum, ticket) => {
+          const start = new Date(ticket.start_time).getTime();
+          const end = new Date(ticket.end_time!).getTime();
+          return sum + (end - start);
+        }, 0);
+        average_resolution_time = Math.round(totalTime / resolvedTickets.length / (1000 * 60 * 60)); // Convert to hours
+      }
 
-  return {
-    total_tickets,
-    tickets_by_status,
-    tickets_by_priority,
-    total_resolved,
-    average_resolution_time,
-  };
+      return {
+        total_tickets,
+        tickets_by_status,
+        tickets_by_priority,
+        total_resolved,
+        average_resolution_time,
+      };
+    },
+    120,
+    forceRefresh
+  );
 }
 
 // Create a new service request ticket
@@ -156,30 +171,49 @@ export async function createServiceRequest(customerId: string, data: {
     .single();
 
   if (error) throw error;
+  invalidateCache("portal_tickets");
+  invalidateCache("tickets");
+  invalidateCache("requests");
+  invalidateCache("dashboard");
+  invalidateCache("sidebar");
   return newTicket;
 }
 
-// Get customer info
-export async function getCustomerInfo(customerId: string) {
-  const { data, error } = await supabase
-    .from("customers")
-    .select("*")
-    .eq("id", customerId)
-    .single();
+// Get customer info (10-minute Cache)
+export async function getCustomerInfo(customerId: string, forceRefresh: boolean = false) {
+  return withCache(
+    `customers:info:${customerId}`,
+    async () => {
+      const { data, error } = await supabase
+        .from("customers")
+        .select("*")
+        .eq("id", customerId)
+        .single();
 
-  if (error) throw error;
-  return data;
+      if (error) throw error;
+      return data;
+    },
+    600,
+    forceRefresh
+  );
 }
 
-// Fetch all tickets from the database for management
-export async function fetchAllTickets(): Promise<ServiceTicket[]> {
-  const { data, error } = await supabase
-    .from("tickets")
-    .select("*")
-    .order("created_at", { ascending: false });
+// Fetch all tickets from the database for management (2-minute Cache)
+export async function fetchAllTickets(forceRefresh: boolean = false): Promise<ServiceTicket[]> {
+  return withCache<ServiceTicket[]>(
+    "portal_tickets:all",
+    async () => {
+      const { data, error } = await supabase
+        .from("tickets")
+        .select("*")
+        .order("created_at", { ascending: false });
 
-  if (error) throw error;
-  return data || [];
+      if (error) throw error;
+      return data || [];
+    },
+    120,
+    forceRefresh
+  );
 }
 
 // Alias for backwards compatibility with service request ticket fetching

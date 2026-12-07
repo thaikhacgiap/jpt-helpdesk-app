@@ -150,6 +150,9 @@ export async function createTicket(formData: any): Promise<{ success: boolean; t
     invalidateCache('tickets')
     invalidateCache('requests')
     invalidateCache('dashboard')
+    invalidateCache('sidebar')
+    invalidateCache('portal_tickets')
+    invalidateCache('maintenance')
     const dbId = data?.[0]?.id || ''
     if (requestCode || insertPayload.request_code) {
       try {
@@ -185,7 +188,15 @@ export async function safeTicketInsert(payload: any): Promise<{ data: any; error
       .insert([insertPayload])
       .select();
 
-    if (!error) return { data, error: null };
+    if (!error) {
+      invalidateCache('tickets');
+      invalidateCache('requests');
+      invalidateCache('dashboard');
+      invalidateCache('sidebar');
+      invalidateCache('portal_tickets');
+      invalidateCache('maintenance');
+      return { data, error: null };
+    }
 
     const match = error.message?.match(/Could not find the '([^']+)' column/) ||
                   error.message?.match(/column "([^"]+)" of relation/) ||
@@ -231,6 +242,12 @@ export async function safeTicketUpdate(dbId: string, payload: any): Promise<{ da
           console.warn('safeTicketUpdate syncTicketToRequest warning:', syncErr);
         }
       }
+      invalidateCache('tickets');
+      invalidateCache('requests');
+      invalidateCache('dashboard');
+      invalidateCache('sidebar');
+      invalidateCache('portal_tickets');
+      invalidateCache('maintenance');
       return { data, error: null };
     }
 
@@ -412,119 +429,125 @@ export async function syncTicketToRequest(
  * for all linked requests where ticket status and request status differ.
  */
 export async function syncAllTicketRequestStatuses(): Promise<{ syncedCount: number }> {
-  try {
-    const { data: allRows, error } = await supabase
-      .from('tickets')
-      .select('id, ticket_id, request_code, tt_status, start_time, end_time, close_time, tt_close_time, title, document_link, remark');
-
-    if (error || !allRows) return { syncedCount: 0 };
-
-    const requests = allRows.filter(r => {
-      const tid = (r.ticket_id || '').toUpperCase();
-      return tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-');
-    });
-
-    const tickets = allRows.filter(t => {
-      const tid = (t.ticket_id || '').toUpperCase();
-      return !tid.startsWith('CR-') && !tid.startsWith('TH-') && !tid.startsWith('SR-') && !tid.startsWith('TR-') && !tid.startsWith('BTR-');
-    });
-
-    let syncedCount = 0;
-    const nowIso = new Date().toISOString();
-
-    for (const tk of tickets) {
-      const rc = tk.request_code || getTicketRequestCode(tk);
-      if (!rc || !tk.tt_status) continue;
-
-      let targetStatus = tk.tt_status;
-      const sLower = targetStatus.toLowerCase();
-      if (sLower === 'resolved' || sLower === 'closed') targetStatus = 'Completed';
-      else if (sLower === 'in progress' || sLower === 'in-progress' || sLower === 'processing') targetStatus = 'In progress';
-      else if (sLower === 'on hold' || sLower === 'on-hold' || sLower === 'hold') targetStatus = 'On Hold';
-      else if (sLower === 'cancel' || sLower === 'cancelled') targetStatus = 'Cancel';
-
-      const rcUpper = rc.toUpperCase();
-      const thUpper = rcUpper.replace(/^CR-/, 'TH-');
-      const crUpper = rcUpper.replace(/^TH-/, 'CR-');
-
-      const matchedReq = requests.find(r => {
-        const rTid = (r.ticket_id || '').toUpperCase();
-        return rTid === rcUpper || rTid === thUpper || rTid === crUpper || r.id === rc;
-      });
-
-      if (matchedReq) {
-        let reqCurrentStatus = matchedReq.tt_status || 'New';
-        if (reqCurrentStatus.toLowerCase() === 'resolved') reqCurrentStatus = 'Completed';
-        if (reqCurrentStatus.toLowerCase() === 'in progress') reqCurrentStatus = 'In progress';
-
-        if (reqCurrentStatus !== targetStatus) {
-          const reqUpdates: any = {
-            tt_status: targetStatus,
-            document_link: tk.ticket_id,
-            updated_at: nowIso,
-          };
-          if (targetStatus === 'Completed') {
-            const finalEnd = tk.end_time || tk.tt_close_time || tk.close_time || nowIso;
-            reqUpdates.end_time = finalEnd;
-            reqUpdates.close_time = finalEnd;
-            reqUpdates.tt_close_time = finalEnd;
-          }
-
-          const { error: updErr } = await supabase
-            .from('tickets')
-            .update(reqUpdates)
-            .eq('id', matchedReq.id);
-
-          if (!updErr) {
-            syncedCount++;
-            matchedReq.tt_status = targetStatus;
-          }
-        }
-      }
-    }
-
-    // Also sync localStorage 'jpt_requests'
-    if (typeof window !== 'undefined') {
+  return withCache<{ syncedCount: number }>(
+    'tickets:sync_statuses',
+    async () => {
       try {
-        const raw = localStorage.getItem('jpt_requests');
-        if (raw) {
-          const list = JSON.parse(raw);
-          if (Array.isArray(list)) {
-            let changed = false;
-            tickets.forEach(tk => {
-              const rc = tk.request_code || getTicketRequestCode(tk);
-              if (!rc || !tk.tt_status) return;
+        const { data: allRows, error } = await supabase
+          .from('tickets')
+          .select('id, ticket_id, request_code, tt_status, start_time, end_time, close_time, tt_close_time, title, document_link, remark');
 
-              let targetStatus = tk.tt_status;
-              const sLower = targetStatus.toLowerCase();
-              if (sLower === 'resolved' || sLower === 'closed') targetStatus = 'Completed';
-              else if (sLower === 'in progress') targetStatus = 'In progress';
-              else if (sLower === 'on hold') targetStatus = 'On Hold';
+        if (error || !allRows) return { syncedCount: 0 };
 
-              const rcUpper = rc.toUpperCase();
-              list.forEach((item: any) => {
-                const code = (item.code || item.id || '').toUpperCase();
-                if (code === rcUpper || code === rcUpper.replace(/^CR-/, 'TH-') || code === rcUpper.replace(/^TH-/, 'CR-')) {
-                  if (item.status !== targetStatus) {
-                    item.status = targetStatus;
-                    changed = true;
-                  }
-                }
-              });
-            });
-            if (changed) {
-              localStorage.setItem('jpt_requests', JSON.stringify(list));
+        const requests = allRows.filter(r => {
+          const tid = (r.ticket_id || '').toUpperCase();
+          return tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-');
+        });
+
+        const tickets = allRows.filter(t => {
+          const tid = (t.ticket_id || '').toUpperCase();
+          return !tid.startsWith('CR-') && !tid.startsWith('TH-') && !tid.startsWith('SR-') && !tid.startsWith('TR-') && !tid.startsWith('BTR-');
+        });
+
+        let syncedCount = 0;
+        const nowIso = new Date().toISOString();
+
+        for (const tk of tickets) {
+          const rc = tk.request_code || getTicketRequestCode(tk);
+          if (!rc || !tk.tt_status) continue;
+
+          let targetStatus = tk.tt_status;
+          const sLower = targetStatus.toLowerCase();
+          if (sLower === 'resolved' || sLower === 'closed') targetStatus = 'Completed';
+          else if (sLower === 'in progress' || sLower === 'in-progress' || sLower === 'processing') targetStatus = 'In progress';
+          else if (sLower === 'on hold' || sLower === 'on-hold' || sLower === 'hold') targetStatus = 'On Hold';
+          else if (sLower === 'cancel' || sLower === 'cancelled') targetStatus = 'Cancel';
+
+          const rcUpper = rc.toUpperCase();
+          const thUpper = rcUpper.replace(/^CR-/, 'TH-');
+          const crUpper = rcUpper.replace(/^TH-/, 'CR-');
+
+          const matchedReq = requests.find(r => {
+            const rTid = (r.ticket_id || '').toUpperCase();
+            return rTid === rcUpper || rTid === thUpper || rTid === crUpper || r.id === rc;
+          });
+
+          if (matchedReq) {
+            let reqCurrentStatus = matchedReq.tt_status || 'New';
+            if (reqCurrentStatus.toLowerCase() === 'resolved') reqCurrentStatus = 'Completed';
+            if (reqCurrentStatus.toLowerCase() === 'in progress') reqCurrentStatus = 'In progress';
+
+            if (reqCurrentStatus !== targetStatus) {
+              const reqUpdates: any = {
+                tt_status: targetStatus,
+                document_link: tk.ticket_id,
+                updated_at: nowIso,
+              };
+              if (targetStatus === 'Completed') {
+                const finalEnd = tk.end_time || tk.tt_close_time || tk.close_time || nowIso;
+                reqUpdates.end_time = finalEnd;
+                reqUpdates.close_time = finalEnd;
+                reqUpdates.tt_close_time = finalEnd;
+              }
+
+              const { error: updErr } = await supabase
+                .from('tickets')
+                .update(reqUpdates)
+                .eq('id', matchedReq.id);
+
+              if (!updErr) {
+                syncedCount++;
+                matchedReq.tt_status = targetStatus;
+              }
             }
           }
         }
-      } catch {}
-    }
 
-    return { syncedCount };
-  } catch (err) {
-    console.warn('syncAllTicketRequestStatuses error:', err);
-    return { syncedCount: 0 };
-  }
+        // Also sync localStorage 'jpt_requests'
+        if (typeof window !== 'undefined') {
+          try {
+            const raw = localStorage.getItem('jpt_requests');
+            if (raw) {
+              const list = JSON.parse(raw);
+              if (Array.isArray(list)) {
+                let changed = false;
+                tickets.forEach(tk => {
+                  const rc = tk.request_code || getTicketRequestCode(tk);
+                  if (!rc || !tk.tt_status) return;
+
+                  let targetStatus = tk.tt_status;
+                  const sLower = targetStatus.toLowerCase();
+                  if (sLower === 'resolved' || sLower === 'closed') targetStatus = 'Completed';
+                  else if (sLower === 'in progress') targetStatus = 'In progress';
+                  else if (sLower === 'on hold') targetStatus = 'On Hold';
+
+                  const rcUpper = rc.toUpperCase();
+                  list.forEach((item: any) => {
+                    const code = (item.code || item.id || '').toUpperCase();
+                    if (code === rcUpper || code === rcUpper.replace(/^CR-/, 'TH-') || code === rcUpper.replace(/^TH-/, 'CR-')) {
+                      if (item.status !== targetStatus) {
+                        item.status = targetStatus;
+                        changed = true;
+                      }
+                    }
+                  });
+                });
+                if (changed) {
+                  localStorage.setItem('jpt_requests', JSON.stringify(list));
+                }
+              }
+            }
+          } catch {}
+        }
+
+        return { syncedCount };
+      } catch (err) {
+        console.warn('syncAllTicketRequestStatuses error:', err);
+        return { syncedCount: 0 };
+      }
+    },
+    180 // Chỉ đồng bộ nền tối đa 3 phút 1 lần để tiết kiệm Supabase Egress
+  );
 }
 
 
@@ -723,6 +746,9 @@ export async function updateTicket(ticketId: string, updates: any): Promise<{ su
     invalidateCache('tickets')
     invalidateCache('requests')
     invalidateCache('dashboard')
+    invalidateCache('sidebar')
+    invalidateCache('portal_tickets')
+    invalidateCache('maintenance')
     return { success: true }
   } catch (error) {
     console.error('Error updating ticket:', error)
@@ -821,6 +847,9 @@ export async function deleteTicket(idOrTicketId: string): Promise<{ success: boo
     invalidateCache('tickets')
     invalidateCache('requests')
     invalidateCache('dashboard')
+    invalidateCache('sidebar')
+    invalidateCache('portal_tickets')
+    invalidateCache('maintenance')
     return { success: true }
   } catch (error) {
     console.error('Error deleting ticket:', error)

@@ -387,6 +387,9 @@ export async function createRequest(formData: Omit<RequestTask, 'id' | 'code'> &
 
   invalidateCache('requests');
   invalidateCache('tickets');
+  invalidateCache('sidebar');
+  invalidateCache('portal_tickets');
+  invalidateCache('dashboard');
   return newRequest;
 }
 
@@ -443,6 +446,9 @@ export async function updateRequest(id: string, updates: Partial<RequestTask>): 
 
   invalidateCache('requests');
   invalidateCache('tickets');
+  invalidateCache('sidebar');
+  invalidateCache('portal_tickets');
+  invalidateCache('dashboard');
   return updatedItem;
 }
 
@@ -486,5 +492,8 @@ export async function deleteRequest(id: string, code?: string): Promise<boolean>
 
   invalidateCache('requests');
   invalidateCache('tickets');
+  invalidateCache('sidebar');
+  invalidateCache('portal_tickets');
+  invalidateCache('dashboard');
   return true;
 }
