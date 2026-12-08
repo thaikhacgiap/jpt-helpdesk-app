@@ -345,12 +345,29 @@ export default function MaintenancePage() {
       if (savedConfig) {
         const parsed = JSON.parse(savedConfig);
         if (parsed.order && Array.isArray(parsed.order)) {
-          const existing = new Set(parsed.order);
+          const nextOrder = [...parsed.order];
+          const existing = new Set(nextOrder);
           const missing = MAINTENANCE_COLUMN_ORDER.filter(k => !existing.has(k));
-          setColumnOrder([...parsed.order, ...missing]);
+          if (missing.length > 0) {
+            const contractIdx = nextOrder.indexOf("contract");
+            if (contractIdx !== -1) {
+              nextOrder.splice(contractIdx + 1, 0, ...missing);
+            } else {
+              nextOrder.push(...missing);
+            }
+          }
+          setColumnOrder(nextOrder);
         }
         if (parsed.visible && typeof parsed.visible === "object") {
-          setVisibleColumns(prev => ({ ...prev, ...parsed.visible }));
+          setVisibleColumns(prev => {
+            const merged = { ...prev, ...parsed.visible };
+            ["project_id", "signed_date", "expiry_date"].forEach((colKey) => {
+              if (parsed.visible[colKey] === undefined) {
+                merged[colKey] = true;
+              }
+            });
+            return merged;
+          });
         }
         if (parsed.widths && typeof parsed.widths === "object") {
           setColWidths(prev => ({ ...prev, ...parsed.widths }));
@@ -807,6 +824,7 @@ export default function MaintenancePage() {
         customer_name: custObj?.name || null,
         contract_id: form.contractId || null,
         contract_no: contrObj?.contract_no || contrObj?.code || contrObj?.name || null,
+        project_id: contrObj?.project_id || null,
         hold_time: String(form.totalPeriods),
         tt_status: form.status,
         creator_name: form.creatorName || null,
@@ -881,6 +899,106 @@ export default function MaintenancePage() {
     }
   };
 
+  // Contract lookup maps for Project ID, SIGNED DATE, EXPIRY DATE
+  const contractLookup = useMemo(() => {
+    const byId = new Map<string, Contract>();
+    const byNo = new Map<string, Contract>();
+    allContracts.forEach((c) => {
+      if (c.id) byId.set(c.id, c);
+      if (c.contract_no) byNo.set(c.contract_no.trim().toLowerCase(), c);
+      if (c.code) byNo.set(c.code.trim().toLowerCase(), c);
+      if (c.project_id) byNo.set(c.project_id.trim().toLowerCase(), c);
+    });
+    return { byId, byNo };
+  }, [allContracts]);
+
+  const getLinkedContract = (t: any): Contract | undefined => {
+    if (!t) return undefined;
+    if (t.contract_id && contractLookup.byId.has(t.contract_id)) {
+      return contractLookup.byId.get(t.contract_id);
+    }
+    const cNo = (t.contract_no || t.contract?.contract_no || t.contract?.name || "").trim().toLowerCase();
+    if (cNo && contractLookup.byNo.has(cNo)) {
+      return contractLookup.byNo.get(cNo);
+    }
+    const pId = (t.project_id || "").trim().toLowerCase();
+    if (pId && contractLookup.byNo.has(pId)) {
+      return contractLookup.byNo.get(pId);
+    }
+    // Fallback: match contract_no or project_id mentioned inside notes
+    const notesLower = getPlanNotes(t).toLowerCase();
+    if (notesLower) {
+      for (const c of allContracts) {
+        const cn = (c.contract_no || "").trim().toLowerCase();
+        const pj = (c.project_id || "").trim().toLowerCase();
+        if ((cn && cn.length >= 5 && notesLower.includes(cn)) || (pj && pj.length >= 5 && notesLower.includes(pj))) {
+          return c;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const getPlanProjectId = (t: any): string => {
+    const contr = getLinkedContract(t);
+    if (contr?.project_id) return contr.project_id.trim();
+    if (t.project_id) return String(t.project_id).trim();
+    const notes = getPlanNotes(t);
+    const pjMatch = notes.match(/\b([A-Z]{2,4}\d*-PJ-\d{3,5})\b/i);
+    if (pjMatch) return pjMatch[1].toUpperCase();
+    return "";
+  };
+
+  const getPlanSignedDate = (t: any): string => {
+    const contr = getLinkedContract(t);
+    return (contr?.signed_date || contr?.start_date || "").trim();
+  };
+
+  const getPlanExpiryDate = (t: any): string => {
+    const contr = getLinkedContract(t);
+    return (contr?.expiry_date || contr?.end_date || "").trim();
+  };
+
+  const formatContractDateVN = (raw?: string | null): string => {
+    if (!raw || !raw.trim()) return "—";
+    const s = raw.trim();
+    // Already DD/MM/YYYY
+    const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmy) {
+      return `${dmy[1].padStart(2, "0")}/${dmy[2].padStart(2, "0")}/${dmy[3]}`;
+    }
+    // ISO YYYY-MM-DD
+    const ymd = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (ymd) {
+      return `${ymd[3].padStart(2, "0")}/${ymd[2].padStart(2, "0")}/${ymd[1]}`;
+    }
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      const dd = String(d.getDate()).padStart(2, "0");
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const yyyy = d.getFullYear();
+      return `${dd}/${mm}/${yyyy}`;
+    }
+    return s;
+  };
+
+  const isContractDateExpired = (raw?: string | null): boolean => {
+    if (!raw || !raw.trim()) return false;
+    const s = raw.trim();
+    let d: Date | null = null;
+    const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmy) {
+      d = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    } else {
+      const parsed = new Date(s);
+      if (!isNaN(parsed.getTime())) d = parsed;
+    }
+    if (!d || isNaN(d.getTime())) return false;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return d < today;
+  };
+
   const filtered = useMemo(() => {
     const list = tickets.filter(t => {
       const term = (search || "").toLowerCase().trim();
@@ -890,11 +1008,14 @@ export default function MaintenancePage() {
       const shortName = getCustomerShortName(t).toLowerCase();
       const shortMatch = !term || shortName.includes(term);
       const contrMatch = !term || (t.contract_no || t.contract?.contract_no || t.contract?.service || t.contract?.name || "")?.toLowerCase().includes(term);
+      const projectIdMatch = !term || getPlanProjectId(t).toLowerCase().includes(term);
+      const signedMatch = !term || formatContractDateVN(getPlanSignedDate(t)).toLowerCase().includes(term);
+      const expiryMatch = !term || formatContractDateVN(getPlanExpiryDate(t)).toLowerCase().includes(term);
       const notesText = getPlanNotes(t).toLowerCase();
       const notesMatch = !term || notesText.includes(term);
       const creatorMatch = !term || (t.creator_name || t.created_by || t.user_name || "")?.toLowerCase().includes(term);
       
-      const matchesSearch = !term || idMatch || custMatch || shortMatch || contrMatch || notesMatch || creatorMatch;
+      const matchesSearch = !term || idMatch || custMatch || shortMatch || contrMatch || projectIdMatch || signedMatch || expiryMatch || notesMatch || creatorMatch;
       
       const progressVal = calculatePlanProgress(t);
       const planStatus = getPlanStatus(t, progressVal);
@@ -942,7 +1063,7 @@ export default function MaintenancePage() {
     }
 
     return list;
-  }, [tickets, search, statusFilter, customerFilter, sortField, sortOrder]);
+  }, [tickets, search, statusFilter, customerFilter, sortField, sortOrder, allContracts]);
 
   const getTimelineYears = () => {
     const curYear = new Date().getFullYear();
@@ -1951,6 +2072,60 @@ export default function MaintenancePage() {
                                   </div>
                                 </td>
                               );
+                            case "project_id": {
+                              const projectIdText = getPlanProjectId(t);
+                              return (
+                                <td
+                                  key="project_id"
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }}
+                                  className="px-3 py-2.5 border-r border-b border-slate-200 overflow-hidden whitespace-nowrap"
+                                  title={projectIdText || "—"}
+                                >
+                                  {projectIdText ? (
+                                    <span className="inline-block px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold text-xs border border-purple-200 font-mono tracking-tight">
+                                      {projectIdText}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                              );
+                            }
+                            case "signed_date": {
+                              const rawSigned = getPlanSignedDate(t);
+                              const signedText = formatContractDateVN(rawSigned);
+                              return (
+                                <td
+                                  key="signed_date"
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }}
+                                  className="px-3 py-2.5 text-slate-600 text-xs font-medium border-r border-b border-slate-200 whitespace-nowrap overflow-hidden"
+                                  title={signedText}
+                                >
+                                  {signedText}
+                                </td>
+                              );
+                            }
+                            case "expiry_date": {
+                              const rawExpiry = getPlanExpiryDate(t);
+                              const expiryText = formatContractDateVN(rawExpiry);
+                              const expired = isContractDateExpired(rawExpiry);
+                              return (
+                                <td
+                                  key="expiry_date"
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }}
+                                  className="px-3 py-2.5 text-xs border-r border-b border-slate-200 whitespace-nowrap overflow-hidden"
+                                  title={expired ? `${expiryText} (Đã hết hạn)` : expiryText}
+                                >
+                                  {expiryText !== "—" ? (
+                                    <span className={expired ? "inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold border border-rose-200/80" : "text-slate-600 font-medium"}>
+                                      {expiryText}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                              );
+                            }
                             case "notes":
                               return (
                                 <td 
