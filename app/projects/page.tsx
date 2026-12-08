@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import MainLayout from "@/components/layout/main-layout";
 import Header from "@/components/layout/header";
 import {
@@ -48,10 +49,58 @@ import {
   ShoppingCart,
   Home,
   Target,
-  Cloud
+  Cloud,
+  Lock,
+  Unlock,
+  GripVertical,
+  Pencil,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw
 } from "lucide-react";
 
+const PROJECT_DEFAULT_COL_ORDER = [
+  "code",
+  "name",
+  "customer",
+  "contract_opp",
+  "manager",
+  "timeline",
+  "progress",
+  "stage",
+  "status"
+] as const;
+
+type ProjectColKey = (typeof PROJECT_DEFAULT_COL_ORDER)[number];
+
+const PROJECT_COL_LABELS: Record<ProjectColKey, string> = {
+  code: "Mã DA",
+  name: "Tên dự án",
+  customer: "Khách hàng",
+  contract_opp: "Hợp đồng / Cơ hội",
+  manager: "Chủ nhiệm (PM)",
+  timeline: "Thời gian",
+  progress: "Tiến độ",
+  stage: "Giai đoạn",
+  status: "Trạng thái"
+};
+
+const PROJECT_DEFAULT_COL_WIDTHS: Record<string, number> = {
+  select: 44,
+  code: 135,
+  name: 260,
+  customer: 230,
+  contract_opp: 205,
+  manager: 155,
+  timeline: 175,
+  progress: 140,
+  stage: 125,
+  status: 135,
+  actions: 92
+};
+
 export default function ProjectsPage() {
+  const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
   const [staffList, setStaffList] = useState<NhanSu[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -64,7 +113,139 @@ export default function ProjectsPage() {
   // Search and Filter States
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("All");
-  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "table">("table");
+
+  // Ticket-style Table States (Column Resizing, Reordering, Locking, Selection, Pagination)
+  const [columnOrder, setColumnOrder] = useState<ProjectColKey[]>([...PROJECT_DEFAULT_COL_ORDER]);
+  const [colWidths, setColWidths] = useState<Record<string, number>>({ ...PROJECT_DEFAULT_COL_WIDTHS });
+  const [selectedColKey, setSelectedColKey] = useState<ProjectColKey | null>(null);
+  const [lockedColKey, setLockedColKey] = useState<ProjectColKey | null>("name");
+  const [draggedColKey, setDraggedColKey] = useState<ProjectColKey | null>(null);
+  const [dragOverColKey, setDragOverColKey] = useState<ProjectColKey | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
+  const resizingRef = useRef<{ colKey: string; startX: number; startWidth: number } | null>(null);
+
+  // Load saved table layout preferences
+  useEffect(() => {
+    try {
+      const savedWidths = localStorage.getItem("jpt_projects_col_widths_v1");
+      if (savedWidths) {
+        setColWidths((prev) => ({ ...prev, ...JSON.parse(savedWidths) }));
+      }
+      const savedOrder = localStorage.getItem("jpt_projects_col_order_v1");
+      if (savedOrder) {
+        const parsed: ProjectColKey[] = JSON.parse(savedOrder);
+        if (Array.isArray(parsed) && parsed.length === PROJECT_DEFAULT_COL_ORDER.length) {
+          setColumnOrder(parsed);
+        }
+      }
+    } catch {}
+  }, []);
+
+  // Column Resizing handlers
+  const handleResizeMouseDown = (colKey: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    resizingRef.current = {
+      colKey,
+      startX: e.clientX,
+      startWidth: colWidths[colKey] || 130
+    };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!resizingRef.current) return;
+      const diff = moveEvent.clientX - resizingRef.current.startX;
+      const nextWidth = Math.max(70, resizingRef.current.startWidth + diff);
+      setColWidths((prev) => {
+        const updated = { ...prev, [resizingRef.current!.colKey]: nextWidth };
+        try {
+          localStorage.setItem("jpt_projects_col_widths_v1", JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    };
+
+    const handleMouseUp = () => {
+      resizingRef.current = null;
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mouseup", handleMouseUp);
+  };
+
+  // Drag & Drop Column Reorder handlers
+  const handleHeaderDragStart = (e: React.DragEvent, colKey: ProjectColKey) => {
+    setDraggedColKey(colKey);
+    e.dataTransfer.effectAllowed = "move";
+  };
+
+  const handleHeaderDragOver = (e: React.DragEvent, colKey: ProjectColKey) => {
+    e.preventDefault();
+    if (draggedColKey && draggedColKey !== colKey) {
+      setDragOverColKey(colKey);
+    }
+  };
+
+  const handleHeaderDrop = (e: React.DragEvent, targetKey: ProjectColKey) => {
+    e.preventDefault();
+    if (!draggedColKey || draggedColKey === targetKey) {
+      setDraggedColKey(null);
+      setDragOverColKey(null);
+      return;
+    }
+    setColumnOrder((prev) => {
+      const next = [...prev];
+      const fromIdx = next.indexOf(draggedColKey);
+      const toIdx = next.indexOf(targetKey);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, draggedColKey);
+      try {
+        localStorage.setItem("jpt_projects_col_order_v1", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setDraggedColKey(null);
+    setDragOverColKey(null);
+  };
+
+  const handleResetColumns = () => {
+    setColumnOrder([...PROJECT_DEFAULT_COL_ORDER]);
+    setColWidths({ ...PROJECT_DEFAULT_COL_WIDTHS });
+    setLockedColKey("name");
+    setSelectedColKey(null);
+    try {
+      localStorage.removeItem("jpt_projects_col_widths_v1");
+      localStorage.removeItem("jpt_projects_col_order_v1");
+    } catch {}
+  };
+
+  // Freeze / Lock Columns Helpers
+  const isProjectColFrozen = (colKey: string): boolean => {
+    if (!lockedColKey) return false;
+    if (colKey === "select") return true;
+    const lockIdx = columnOrder.indexOf(lockedColKey);
+    const curIdx = columnOrder.indexOf(colKey as ProjectColKey);
+    return lockIdx !== -1 && curIdx !== -1 && curIdx <= lockIdx;
+  };
+
+  const isLastProjectFrozenCol = (colKey: ProjectColKey): boolean => {
+    return lockedColKey === colKey;
+  };
+
+  const getProjectColLeftOffset = (colKey: ProjectColKey): number => {
+    if (!isProjectColFrozen(colKey)) return 0;
+    let offset = colWidths.select || 44;
+    for (const k of columnOrder) {
+      if (k === colKey) break;
+      offset += colWidths[k] || 130;
+    }
+    return offset;
+  };
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -254,9 +435,24 @@ export default function ProjectsPage() {
 
     if (window.confirm("Bạn có chắc chắn muốn xóa dự án này? Toàn bộ kế hoạch, tài liệu và nhật ký sẽ bị xóa vĩnh viễn.")) {
       setProjects(prev => prev.filter(p => p.id !== id));
+      setSelectedRowIds(prev => prev.filter(rid => rid !== id));
       await deleteProject(id);
       await refreshProjects();
     }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedRowIds.length === 0) return;
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa ${selectedRowIds.length} dự án đã chọn? Toàn bộ kế hoạch, tài liệu và nhật ký sẽ bị xóa vĩnh viễn.`)) {
+      return;
+    }
+    const idsToDelete = [...selectedRowIds];
+    setProjects(prev => prev.filter(p => !idsToDelete.includes(p.id)));
+    setSelectedRowIds([]);
+    for (const id of idsToDelete) {
+      await deleteProject(id);
+    }
+    await refreshProjects();
   };
 
   // Filter projects by activeTab and search/status filters
@@ -282,6 +478,185 @@ export default function ProjectsPage() {
 
     return matchesSearch && matchesStatus;
   });
+
+  // Reset pagination when filters/tab change
+  useEffect(() => {
+    setCurrentPage(1);
+    setSelectedRowIds([]);
+  }, [activeTab, searchQuery, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProjects.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedProjects = filteredProjects.slice(
+    (safeCurrentPage - 1) * pageSize,
+    safeCurrentPage * pageSize
+  );
+
+  // Render individual cell matching Ticket table style
+  const renderProjectCell = (colKey: ProjectColKey, project: Project, isSelectedRow: boolean) => {
+    const isFrozen = isProjectColFrozen(colKey);
+    const isLastFrozen = isLastProjectFrozenCol(colKey);
+    const leftOffset = getProjectColLeftOffset(colKey);
+    const widthPx = colWidths[colKey] || 130;
+
+    const stickyStyle: React.CSSProperties = {
+      width: `${widthPx}px`,
+      minWidth: `${widthPx}px`,
+      left: isFrozen ? `${leftOffset}px` : undefined
+    };
+
+    const stickyClass = isFrozen
+      ? `sticky z-10 ${isSelectedRow ? "bg-[#FEF3C7]" : "bg-white group-hover:bg-slate-50"} ${
+          isLastFrozen ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.12)] border-r-2 border-slate-300" : ""
+        }`
+      : "";
+
+    switch (colKey) {
+      case "code":
+        return (
+          <td
+            key="code"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm border-b border-slate-200 ${stickyClass}`}
+            title={project.code}
+          >
+            <Link
+              href={`/projects/${project.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="inline-block px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 hover:bg-purple-100 font-bold text-xs border border-purple-200 font-mono tracking-tight shadow-2xs transition"
+            >
+              {project.code}
+            </Link>
+          </td>
+        );
+
+      case "name":
+        return (
+          <td
+            key="name"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm border-b border-slate-200 ${stickyClass}`}
+            title={project.name}
+          >
+            <Link
+              href={`/projects/${project.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="font-semibold text-slate-800 hover:text-teal-700 hover:underline transition"
+            >
+              {project.name}
+            </Link>
+          </td>
+        );
+
+      case "customer":
+        return (
+          <td
+            key="customer"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm text-slate-700 font-normal border-b border-slate-200 ${stickyClass}`}
+            title={project.customer || ""}
+          >
+            {project.customer || <span className="text-slate-400">—</span>}
+          </td>
+        );
+
+      case "contract_opp":
+        return (
+          <td
+            key="contract_opp"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm border-b border-slate-200 ${stickyClass}`}
+            title={project.contractNo || project.opportunityCode || ""}
+          >
+            {project.contractNo ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-xs font-medium border border-indigo-200/70 max-w-full truncate">
+                <FileText size={11} className="shrink-0" />
+                <span className="truncate">{project.contractNo}</span>
+              </span>
+            ) : project.opportunityCode ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 text-xs font-medium border border-amber-200/70 max-w-full truncate">
+                <Target size={11} className="shrink-0" />
+                <span className="truncate">{project.opportunityCode}</span>
+              </span>
+            ) : (
+              <span className="text-slate-400">—</span>
+            )}
+          </td>
+        );
+
+      case "manager":
+        return (
+          <td
+            key="manager"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm text-slate-700 font-normal border-b border-slate-200 ${stickyClass}`}
+            title={project.manager || ""}
+          >
+            {project.manager || <span className="text-slate-400">—</span>}
+          </td>
+        );
+
+      case "timeline":
+        return (
+          <td
+            key="timeline"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap text-xs text-slate-600 font-normal border-b border-slate-200 ${stickyClass}`}
+          >
+            {formatDate(project.startDate)} - {formatDate(project.endDate)}
+          </td>
+        );
+
+      case "progress":
+        return (
+          <td
+            key="progress"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap border-b border-slate-200 ${stickyClass}`}
+          >
+            <div className="flex items-center gap-2">
+              <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden border border-slate-200/60">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    (project.progress || 0) >= 100 ? "bg-emerald-500" : "bg-teal-600"
+                  }`}
+                  style={{ width: `${project.progress || 0}%` }}
+                />
+              </div>
+              <span className="text-xs font-semibold text-slate-700 w-8 text-right shrink-0">
+                {project.progress || 0}%
+              </span>
+            </div>
+          </td>
+        );
+
+      case "stage":
+        return (
+          <td
+            key="stage"
+            style={stickyStyle}
+            className={`px-3 py-2 text-center whitespace-nowrap border-b border-slate-200 ${stickyClass}`}
+          >
+            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border ${getStageBadgeClass(project.stage)}`}>
+              {project.stage || "Tiếp nhận"}
+            </span>
+          </td>
+        );
+
+      case "status":
+        return (
+          <td
+            key="status"
+            style={stickyStyle}
+            className={`px-3 py-2 text-center whitespace-nowrap border-b border-slate-200 ${stickyClass}`}
+          >
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getStatusBadgeClass(project.status)}`}>
+              {getStatusLabel(project.status)}
+            </span>
+          </td>
+        );
+    }
+  };
 
   // Calculate counts for 4 tabs
   const tabCounts = {
@@ -679,105 +1054,332 @@ return (
         ))}
       </div>
     ) : (
-      <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse text-left">
-            <thead>
-              <tr className="text-xs text-slate-500 font-semibold bg-slate-50 border-b border-slate-200">
-                <th className="px-6 py-4">Mã DA</th>
-                <th className="px-6 py-4">Tên dự án</th>
-                <th className="px-6 py-4">Khách hàng, HĐ & Cơ hội</th>
-                <th className="px-6 py-4">Chủ nhiệm (PM)</th>
-                <th className="px-6 py-4">Thời gian</th>
-                <th className="px-6 py-4 w-40">Tiến độ</th>
-                <th className="px-6 py-4 text-center">Giai đoạn</th>
-                <th className="px-6 py-4 text-center">Trạng thái</th>
-                <th className="px-6 py-4 text-right">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredProjects.map((project) => (
-                <tr
-                  key={project.id}
-                  className="border-b border-slate-100 last:border-0 hover:bg-slate-50/50 transition duration-150 group"
-                >
-                  <td className="px-6 py-4 font-mono font-bold text-slate-600 text-xs">
-                    {project.code}
-                  </td>
-                  <td className="px-6 py-4">
-                    <Link
-                      href={`/projects/${project.id}`}
-                      className="font-bold text-slate-800 hover:text-blue-600 transition"
-                    >
-                      {project.name}
-                    </Link>
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="font-medium text-slate-700">{project.customer || "—"}</div>
-                    <div className="flex flex-wrap gap-2 mt-1">
-                      {project.contractNo && (
-                        <span className="text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-200/60 px-1.5 py-0.5 rounded font-normal flex items-center gap-1">
-                          <FileText size={10} />
-                          <span>HĐ: {project.contractNo}</span>
-                        </span>
-                      )}
-                      {project.opportunityCode && (
-                        <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200/60 px-1.5 py-0.5 rounded font-normal flex items-center gap-1">
-                          <Target size={10} />
-                          <span>Cơ hội: {project.opportunityCode}</span>
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-slate-650 mt-0.5">
-                    {project.manager || "—"}
-                  </td>
-                  <td className="px-6 py-4 text-slate-500 text-xs whitespace-nowrap">
-                    {formatDate(project.startDate)} - {formatDate(project.endDate)}
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-2">
-                      <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+      <div className="space-y-2.5">
+        {/* Table Control Strip (matching Ticket Management Table) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            {selectedRowIds.length > 0 && (
+              <button
+                type="button"
+                onClick={handleBulkDelete}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer shadow-2xs"
+              >
+                <Trash2 size={13} />
+                <span>Xóa đã chọn ({selectedRowIds.length})</span>
+              </button>
+            )}
+
+            {selectedColKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (lockedColKey === selectedColKey) {
+                    setLockedColKey(null);
+                  } else {
+                    setLockedColKey(selectedColKey);
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer border ${
+                  lockedColKey === selectedColKey
+                    ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-amber-200"
+                    : "bg-white hover:bg-slate-50 text-slate-700 border-slate-200 hover:border-teal-500"
+                }`}
+                title={
+                  lockedColKey === selectedColKey
+                    ? `Mở khóa cột ${PROJECT_COL_LABELS[selectedColKey]}`
+                    : `Khóa cột đến "${PROJECT_COL_LABELS[selectedColKey]}" khi cuộn ngang`
+                }
+              >
+                {lockedColKey === selectedColKey ? (
+                  <>
+                    <Unlock size={13} className="shrink-0 text-white" />
+                    <span>Mở khóa ({PROJECT_COL_LABELS[selectedColKey]})</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock size={13} className="shrink-0 text-teal-600" />
+                    <span>Khóa cột: <b>{PROJECT_COL_LABELS[selectedColKey]}</b></span>
+                  </>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleResetColumns}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition cursor-pointer"
+              title="Khôi phục thứ tự và độ rộng cột mặc định"
+            >
+              <RotateCcw size={12} />
+              <span>Đặt lại cột</span>
+            </button>
+          </div>
+
+          <div className="text-[11px] text-slate-500 hidden sm:block">
+            💡 <span className="font-medium text-slate-600">Bấm cột để chọn khóa</span> • <span className="font-medium text-slate-600">Kéo thả tiêu đề</span> để đổi vị trí • <span className="font-medium text-slate-600">Kéo viền phải</span> để chỉnh kích thước
+          </div>
+        </div>
+
+        {/* Ticket-Style Table Card with Vertical & Horizontal Grid Borders */}
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+          <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-240px)] min-h-[300px]">
+            <table className="w-full text-sm text-left border-collapse font-normal table-fixed">
+              <thead className="sticky top-0 z-20">
+                <tr className="bg-slate-50 divide-x divide-slate-200">
+                  {/* Select All Checkbox */}
+                  <th
+                    style={{
+                      width: `${colWidths.select}px`,
+                      minWidth: `${colWidths.select}px`,
+                      left: isProjectColFrozen("select") ? 0 : undefined
+                    }}
+                    className={`px-3 py-2.5 text-center sticky top-0 bg-slate-50 border-b border-r border-slate-200 ${
+                      isProjectColFrozen("select") ? "z-30 left-0" : "z-20"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={
+                        paginatedProjects.length > 0 &&
+                        paginatedProjects.every((p) => selectedRowIds.includes(p.id))
+                      }
+                      onChange={() => {
+                        const pageIds = paginatedProjects.map((p) => p.id);
+                        const isAllPageSelected = pageIds.every((id) => selectedRowIds.includes(id));
+                        if (isAllPageSelected) {
+                          setSelectedRowIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                        } else {
+                          setSelectedRowIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                        }
+                      }}
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                    />
+                  </th>
+
+                  {/* Dynamic Draggable, Lockable & Resizable Column Headers */}
+                  {columnOrder.map((colKey) => {
+                    const label = PROJECT_COL_LABELS[colKey];
+                    const isDragging = draggedColKey === colKey;
+                    const isDragOver = dragOverColKey === colKey;
+                    const isFrozen = isProjectColFrozen(colKey);
+                    const isLastFrozen = isLastProjectFrozenCol(colKey);
+                    const leftOffset = getProjectColLeftOffset(colKey);
+                    const isSelected = selectedColKey === colKey;
+
+                    return (
+                      <th
+                        key={colKey}
+                        draggable
+                        onDragStart={(e) => handleHeaderDragStart(e, colKey)}
+                        onDragOver={(e) => handleHeaderDragOver(e, colKey)}
+                        onDrop={(e) => handleHeaderDrop(e, colKey)}
+                        onDragEnd={() => {
+                          setDraggedColKey(null);
+                          setDragOverColKey(null);
+                        }}
+                        onClick={() => setSelectedColKey(colKey)}
+                        style={{
+                          width: `${colWidths[colKey] || 130}px`,
+                          minWidth: `${colWidths[colKey] || 130}px`,
+                          left: isFrozen ? `${leftOffset}px` : undefined
+                        }}
+                        className={`relative px-3 py-2.5 text-sm font-medium text-slate-700 normal-case whitespace-nowrap sticky top-0 transition-colors select-none cursor-pointer group ${
+                          isFrozen ? "z-30 bg-slate-100" : "z-20 bg-slate-50"
+                        } ${
+                          isSelected ? "ring-2 ring-inset ring-teal-500 font-bold bg-teal-50/80 text-teal-950" : ""
+                        } ${
+                          isLastFrozen
+                            ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300"
+                            : "border-r border-slate-200"
+                        } border-b border-slate-200 ${
+                          isDragging ? "opacity-30 bg-teal-50" : ""
+                        } ${isDragOver ? "bg-teal-100 border-l-2 border-l-teal-600 shadow-inner" : ""}`}
+                        title="Bấm để chọn cột cần khóa • Kéo thả để đổi thứ tự • Kéo viền phải để chỉnh kích thước"
+                      >
+                        <div className="flex items-center justify-between gap-1 pr-1.5">
+                          <div className="flex items-center gap-1.5 truncate">
+                            {isFrozen && <Lock size={12} className="text-amber-600 shrink-0" />}
+                            <span className="truncate">{label}</span>
+                          </div>
+                          <GripVertical
+                            size={12}
+                            className="text-slate-300 opacity-0 group-hover:opacity-100 transition shrink-0 cursor-grab"
+                          />
+                        </div>
                         <div
-                          className="bg-blue-600 h-full rounded-full transition-all duration-300"
-                          style={{ width: `${project.progress || 0}%` }}
+                          draggable={false}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            handleResizeMouseDown(colKey, e);
+                          }}
+                          className="absolute top-0 right-0 h-full w-2 cursor-col-resize hover:bg-teal-500/50 active:bg-teal-600 transition-colors z-40"
                         />
-                      </div>
-                      <span className="text-xs font-semibold text-slate-600">{project.progress || 0}%</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-center whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${getStageBadgeClass(project.stage)}`}>
-                      {project.stage || "Tiếp nhận"}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-center whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getStatusBadgeClass(project.status)}`}>
-                      {getStatusLabel(project.status)}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <Link
-                        href={`/projects/${project.id}`}
-                        className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                        title="Chi tiết"
-                      >
-                        <ArrowRight size={16} />
-                      </Link>
-                      <button
-                        onClick={(e) => handleDelete(project.id, e)}
-                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
-                        title="Xóa dự án"
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  </td>
+                      </th>
+                    );
+                  })}
+
+                  {/* Actions Header */}
+                  <th
+                    style={{ width: `${colWidths.actions}px`, minWidth: `${colWidths.actions}px` }}
+                    className="px-2 py-2.5 text-center text-sm font-medium text-slate-700 whitespace-nowrap relative sticky top-0 z-20 bg-slate-50 border-b border-slate-200"
+                  >
+                    Thao tác
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+
+              <tbody className="divide-y divide-slate-200 text-slate-700 text-sm font-normal">
+                {paginatedProjects.map((project) => {
+                  const isSelectedRow = selectedProjectId === project.id;
+                  const isSelectFrozen = isProjectColFrozen("select");
+
+                  return (
+                    <tr
+                      key={project.id}
+                      onClick={() => setSelectedProjectId(project.id)}
+                      onDoubleClick={() => router.push(`/projects/${project.id}`)}
+                      className={`group transition text-sm font-normal divide-x divide-slate-200 cursor-pointer ${
+                        isSelectedRow ? "bg-[#FEF3C7] hover:bg-[#FDE68A]" : "hover:bg-slate-50/70"
+                      }`}
+                    >
+                      {/* Checkbox */}
+                      <td
+                        style={{
+                          width: `${colWidths.select}px`,
+                          minWidth: `${colWidths.select}px`,
+                          left: isSelectFrozen ? 0 : undefined
+                        }}
+                        className={`px-3 py-2 text-center whitespace-nowrap border-b border-slate-200 ${
+                          isSelectFrozen
+                            ? `sticky left-0 z-10 ${isSelectedRow ? "bg-[#FEF3C7]" : "bg-white group-hover:bg-slate-50"}`
+                            : ""
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedRowIds.includes(project.id)}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            setSelectedRowIds((prev) =>
+                              prev.includes(project.id)
+                                ? prev.filter((id) => id !== project.id)
+                                : [...prev, project.id]
+                            );
+                          }}
+                          className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                        />
+                      </td>
+
+                      {/* Dynamic Columns */}
+                      {columnOrder.map((colKey) => renderProjectCell(colKey, project, isSelectedRow))}
+
+                      {/* Actions */}
+                      <td
+                        style={{ width: `${colWidths.actions}px`, minWidth: `${colWidths.actions}px` }}
+                        className={`px-2 py-2 whitespace-nowrap border-b border-slate-200 ${
+                          isSelectedRow ? "bg-[#FEF3C7]" : ""
+                        }`}
+                      >
+                        <div className="flex items-center justify-center gap-1 text-slate-400">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              router.push(`/projects/${project.id}`);
+                            }}
+                            className="hover:text-teal-600 transition p-1.5 rounded-lg hover:bg-teal-50 cursor-pointer"
+                            title="Xem & chỉnh sửa dự án"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDelete(project.id, e)}
+                            className="hover:text-red-500 transition p-1.5 rounded-lg hover:bg-red-50 cursor-pointer"
+                            title="Xóa dự án"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Bar (matching Ticket Management Table) */}
+          <div className="flex items-center justify-between border-t border-slate-100 bg-white px-6 py-3 rounded-b-xl">
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              <span>Hiển thị</span>
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                className="border border-slate-200 rounded-lg px-2 py-1 outline-none bg-slate-50 focus:bg-white focus:ring-1 focus:ring-teal-400 transition cursor-pointer font-semibold"
+              >
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+              </select>
+              <span className="ml-2 font-medium">
+                {filteredProjects.length > 0 ? (safeCurrentPage - 1) * pageSize + 1 : 0} –{" "}
+                {Math.min(safeCurrentPage * pageSize, filteredProjects.length)} của {filteredProjects.length} dự án
+              </span>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                  disabled={safeCurrentPage === 1}
+                  className={`p-1.5 rounded-lg border border-slate-200 transition ${
+                    safeCurrentPage === 1
+                      ? "opacity-30 pointer-events-none"
+                      : "hover:bg-slate-50 text-slate-600 cursor-pointer"
+                  }`}
+                >
+                  <ChevronLeft size={14} />
+                </button>
+
+                {Array.from({ length: totalPages }).map((_, i) => {
+                  const pageNum = i + 1;
+                  const isSelected = pageNum === safeCurrentPage;
+                  return (
+                    <button
+                      type="button"
+                      key={pageNum}
+                      onClick={() => setCurrentPage(pageNum)}
+                      className={`min-w-[28px] h-7 rounded-lg text-xs font-bold transition border cursor-pointer ${
+                        isSelected
+                          ? "bg-teal-600 border-teal-600 text-white shadow-xs"
+                          : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                  disabled={safeCurrentPage === totalPages}
+                  className={`p-1.5 rounded-lg border border-slate-200 transition ${
+                    safeCurrentPage === totalPages
+                      ? "opacity-30 pointer-events-none"
+                      : "hover:bg-slate-50 text-slate-600 cursor-pointer"
+                  }`}
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     )}
