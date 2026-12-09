@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { invalidateCache } from "@/lib/cache";
 import MainLayout from "@/components/layout/main-layout";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { 
@@ -21,6 +22,20 @@ import {
 } from "@/lib/maintenance-template";
 
 type Task = MaintenanceTask;
+
+type CycleStatus = "Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành";
+
+interface CycleMetaItem {
+  startDate?: string;
+  endDate?: string;
+  status?: CycleStatus;
+}
+
+const CYCLE_STATUS_OPTIONS: CycleStatus[] = [
+  "Đang kế hoạch",
+  "Đang thực hiện",
+  "Hoàn thành",
+];
 
 export interface TaskListTab {
   id: string;
@@ -305,7 +320,7 @@ export default function MaintenanceDetailPage() {
     interval: "monthly",
     startDate: "",
   });
-  const [cycleMeta, setCycleMeta] = useState<{ [key: string]: { startDate: string } }>({});
+  const [cycleMeta, setCycleMeta] = useState<{ [key: string]: CycleMetaItem }>({});
   
   // Move mode states (giống triển khai dự án)
   const [isMoveMode, setIsMoveMode] = useState(false);
@@ -383,6 +398,7 @@ export default function MaintenanceDetailPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cycleDateInputRef = useRef<HTMLInputElement>(null);
+  const cycleEndDateInputRef = useRef<HTMLInputElement>(null);
   const [configTotalCycles, setConfigTotalCycles] = useState<number>(1);
 
   // Helper to sanitize task percentage and status consistency
@@ -593,6 +609,22 @@ export default function MaintenanceDetailPage() {
     return addMonths(baseDate, monthsToAdd);
   };
 
+  // Helper to get resolved end date of any cycle
+  const getCycleEndDate = (cycleNum: string) => {
+    return cycleMeta[cycleNum]?.endDate || "";
+  };
+
+  // Helper to get resolved status of any cycle ("Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành")
+  const getCycleStatus = (cycleNum: string, percent: number, metaMap: { [key: string]: CycleMetaItem } = cycleMeta): CycleStatus => {
+    const explicit = metaMap?.[cycleNum]?.status;
+    if (explicit === "Đang kế hoạch" || explicit === "Đang thực hiện" || explicit === "Hoàn thành") {
+      return explicit;
+    }
+    if (percent === 100) return "Hoàn thành";
+    if (percent > 0) return "Đang thực hiện";
+    return "Đang kế hoạch";
+  };
+
   // Helper to format date into Vietnamese DD/MM/YYYY style
   const formatDateVN = (dateStr: string) => {
     if (!dateStr) return "—";
@@ -604,17 +636,17 @@ export default function MaintenanceDetailPage() {
     return `${day}/${month}/${year}`;
   };
 
-  // Helper to generate labels and sub-labels matching the mockup status tags
-  const getCycleLabel = (cycleNum: string, percent: number) => {
-    if (percent === 100) return `Lần ${cycleNum} (Completed):`;
-    if (percent > 0) return `Lần ${cycleNum} (Hiện tại):`;
-    return `Lần ${cycleNum} (Planned):`;
+  // Helper to generate labels and sub-labels matching cycle status
+  const getCycleLabel = (cycleNum: string, status: CycleStatus) => {
+    if (status === "Hoàn thành") return `Lần ${cycleNum} (Hoàn thành)`;
+    if (status === "Đang thực hiện") return `Lần ${cycleNum} (Đang thực hiện)`;
+    return `Lần ${cycleNum} (Kế hoạch)`;
   };
-  
-  const getCycleStatusText = (percent: number) => {
-    if (percent === 100) return "Hoàn thành";
-    if (percent > 0) return "Đang thực hiện";
-    return "Chưa bắt đầu";
+
+  const getCycleStatusBadgeClass = (status: CycleStatus) => {
+    if (status === "Hoàn thành") return "bg-emerald-50 text-emerald-700 border-emerald-200";
+    if (status === "Đang thực hiện") return "bg-amber-50 text-amber-700 border-amber-200";
+    return "bg-sky-50 text-sky-700 border-sky-200";
   };
 
   // Helper to calculate progress of a specific cycle
@@ -636,27 +668,43 @@ export default function MaintenanceDetailPage() {
   };
 
   // Helper to calculate overall plan progress
-  // Chỉ tính % nếu lần/kỳ thực hiện hoàn thành (tức calculateCycleProgress(cycleTaskList) === 100) trên tổng số lần thực hiện
-  const calculateOverallProgress = (tasksData: { [key: string]: Task[] }, total: number) => {
+  // Tính % dựa trên số lần đã hoàn thành (trạng thái "Hoàn thành" hoặc tiến độ task = 100%) trên tổng số lần thực hiện
+  const calculateOverallProgress = (
+    tasksData: { [key: string]: Task[] },
+    total: number,
+    metaMap: { [key: string]: CycleMetaItem } = cycleMeta
+  ) => {
     if (total <= 0) return 0;
     let completedCycles = 0;
     for (let i = 1; i <= total; i++) {
       const cycleNum = String(i);
       const cycleTaskList = tasksData[cycleNum] || [];
-      if (calculateCycleProgress(cycleTaskList) === 100) {
+      const percent = calculateCycleProgress(cycleTaskList);
+      const status = getCycleStatus(cycleNum, percent, metaMap);
+      if (status === "Hoàn thành") {
         completedCycles++;
       }
     }
     return Math.min(100, Math.round((completedCycles / total) * 100));
   };
 
-  // Helper to determine the current period based on completed cycles
-  const determineCurrentPeriod = (tasksData: { [key: string]: Task[] }, total: number) => {
+  // Helper to determine the current period based on executing or earliest non-completed cycle
+  const determineCurrentPeriod = (
+    tasksData: { [key: string]: Task[] },
+    total: number,
+    metaMap: { [key: string]: CycleMetaItem } = cycleMeta
+  ) => {
     for (let i = 1; i <= total; i++) {
       const cycleNum = String(i);
-      const cycleTaskList = tasksData[cycleNum] || [];
-      const percent = calculateCycleProgress(cycleTaskList);
-      if (percent < 100) {
+      const percent = calculateCycleProgress(tasksData[cycleNum] || []);
+      if (getCycleStatus(cycleNum, percent, metaMap) === "Đang thực hiện") {
+        return i;
+      }
+    }
+    for (let i = 1; i <= total; i++) {
+      const cycleNum = String(i);
+      const percent = calculateCycleProgress(tasksData[cycleNum] || []);
+      if (getCycleStatus(cycleNum, percent, metaMap) !== "Hoàn thành") {
         return i;
       }
     }
@@ -717,8 +765,8 @@ export default function MaintenanceDetailPage() {
       };
       const remarkJSON = JSON.stringify(payload);
       
-      const overallProgress = calculateOverallProgress(flattenedTasks, totalCycles);
-      const currentPeriodVal = determineCurrentPeriod(flattenedTasks, totalCycles);
+      const overallProgress = calculateOverallProgress(flattenedTasks, totalCycles, updatedMeta);
+      const currentPeriodVal = determineCurrentPeriod(flattenedTasks, totalCycles, updatedMeta);
       
       let newStatus = plan?.tt_status || "New";
       if (overallProgress === 100 && totalCycles > 0 && plan?.tt_status !== "Closed") {
@@ -727,7 +775,13 @@ export default function MaintenanceDetailPage() {
         let hasAnyActivity = overallProgress > 0;
         if (!hasAnyActivity) {
           for (let i = 1; i <= totalCycles; i++) {
-            const list = flattenedTasks[String(i)] || [];
+            const cKey = String(i);
+            const cMetaStatus = updatedMeta?.[cKey]?.status;
+            if (cMetaStatus === "Đang thực hiện" || cMetaStatus === "Hoàn thành") {
+              hasAnyActivity = true;
+              break;
+            }
+            const list = flattenedTasks[cKey] || [];
             if (list.some(t => t.status === "Đang thực hiện" || t.status === "Hoàn thành")) {
               hasAnyActivity = true;
               break;
@@ -753,6 +807,8 @@ export default function MaintenanceDetailPage() {
         console.error("Error updating ticket in DB:", error);
       } else {
         setPlan((prev: any) => prev ? { ...prev, ...updateData } : null);
+        invalidateCache("maintenance");
+        invalidateCache("dashboard");
       }
     } catch (e) {
       console.error("Error saving plan data:", e);
@@ -922,6 +978,32 @@ export default function MaintenanceDetailPage() {
       await supabase.from("tickets").update({ start_time: newDate }).eq("id", planId);
       setPlan((prev: any) => prev ? { ...prev, start_time: newDate } : null);
     }
+  };
+
+  // Handle cycle end date manual override (allows clearing to empty)
+  const handleCycleEndDateChange = async (newEndDate: string) => {
+    const updatedMeta: { [key: string]: CycleMetaItem } = {
+      ...cycleMeta,
+      [activeCycle]: {
+        ...cycleMeta[activeCycle],
+        endDate: newEndDate
+      }
+    };
+    setCycleMeta(updatedMeta);
+    await savePlanData(cycleTaskLists, cycleRecs, config, updatedMeta);
+  };
+
+  // Handle cycle status manual selection ("Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành")
+  const handleCycleStatusChange = async (newStatus: CycleStatus) => {
+    const updatedMeta: { [key: string]: CycleMetaItem } = {
+      ...cycleMeta,
+      [activeCycle]: {
+        ...cycleMeta[activeCycle],
+        status: newStatus
+      }
+    };
+    setCycleMeta(updatedMeta);
+    await savePlanData(cycleTaskLists, cycleRecs, config, updatedMeta);
   };
 
   // Handle frequency and main start date changes
@@ -1942,9 +2024,11 @@ export default function MaintenanceDetailPage() {
               const cycleTaskList = cycleTasks[cycleNum] || [];
               const percent = calculateCycleProgress(cycleTaskList);
               const cycleStartDate = getCycleStartDate(cycleNum);
+              const cycleEndDate = getCycleEndDate(cycleNum);
+              const cycleStatus = getCycleStatus(cycleNum, percent);
+              const effectivePercent = cycleStatus === "Hoàn thành" && percent === 0 ? 100 : percent;
 
-              const label = getCycleLabel(cycleNum, percent);
-              const statusText = getCycleStatusText(percent);
+              const label = getCycleLabel(cycleNum, cycleStatus);
 
               return (
                 <div
@@ -1956,42 +2040,34 @@ export default function MaintenanceDetailPage() {
                       : "bg-white hover:bg-slate-50 border-slate-200"
                   }`}
                 >
-                  <div className="flex justify-between items-start w-full">
+                  <div className="flex justify-between items-start w-full gap-1.5">
                     <div className="flex flex-col min-w-0 pr-1">
                       <span className={`text-xs font-bold truncate ${isActive ? "text-blue-900" : "text-slate-800"}`}>
                         {label}
                       </span>
-                      <span className="text-[10px] text-slate-400 font-medium mt-0.5">
-                        Ngày: {formatDateVN(cycleStartDate)}
+                      <span className="text-[10px] text-slate-500 font-medium mt-0.5">
+                        Bắt đầu: {formatDateVN(cycleStartDate)}
                       </span>
+                      {cycleEndDate && (
+                        <span className="text-[10px] text-slate-500 font-medium">
+                          Kết thúc: {formatDateVN(cycleEndDate)}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {percent > 0 ? (
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            percent === 100 
-                              ? "bg-green-100 text-green-700" 
-                              : "bg-blue-100 text-blue-700"
+                      <div className="flex flex-col items-end shrink-0 gap-0.5">
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getCycleStatusBadgeClass(cycleStatus)}`}>
+                          {cycleStatus}
+                        </span>
+                        {effectivePercent > 0 && (
+                          <span className={`text-[10px] font-bold ${
+                            effectivePercent === 100 ? "text-emerald-600" : "text-blue-600"
                           }`}>
-                            {percent}%
+                            {effectivePercent}%
                           </span>
-                          <span className={`text-[10px] font-bold mt-0.5 ${
-                            percent === 100 ? "text-green-600" : "text-blue-600"
-                          }`}>
-                            {statusText}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className="text-slate-300">
-                            <CheckCircle2 size={13} className="opacity-45" />
-                          </span>
-                          <span className="text-[10px] font-bold text-slate-400 mt-0.5">
-                            Chưa bắt đầu
-                          </span>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
                       {totalCycles > 1 && (
                         <button
@@ -2013,9 +2089,9 @@ export default function MaintenanceDetailPage() {
                   <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                     <div 
                       className={`h-full rounded-full transition-all duration-300 ${
-                        percent === 100 ? "bg-green-500" : "bg-blue-600"
+                        cycleStatus === "Hoàn thành" ? "bg-emerald-500" : cycleStatus === "Đang thực hiện" ? "bg-amber-500" : "bg-blue-600"
                       }`}
-                      style={{ width: `${percent || 0}%` }}
+                      style={{ width: `${effectivePercent || 0}%` }}
                     />
                   </div>
                 </div>
@@ -2187,6 +2263,54 @@ export default function MaintenanceDetailPage() {
                   title="Nhấp để thay đổi ngày bắt đầu"
                 />
               </div>
+
+              {/* NGÀY KẾT THÚC */}
+              <div 
+                onClick={() => {
+                  try {
+                    cycleEndDateInputRef.current?.showPicker();
+                  } catch {
+                    cycleEndDateInputRef.current?.focus();
+                  }
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 border border-slate-200 hover:border-blue-500 bg-white hover:bg-blue-50/30 rounded-lg text-xs font-semibold text-slate-700 shadow-3xs transition cursor-pointer select-none group"
+                title="Bấm để chọn và thay đổi ngày kết thúc"
+              >
+                <Calendar size={13} className="text-emerald-600 shrink-0 group-hover:scale-110 transition-transform" />
+                <span className="uppercase text-[10px] text-slate-500 font-bold shrink-0">NGÀY KẾT THÚC:</span>
+                <input 
+                  ref={cycleEndDateInputRef}
+                  type="date" 
+                  value={getCycleEndDate(activeCycle) || ""}
+                  onChange={(e) => handleCycleEndDateChange(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-xs font-bold text-emerald-700 bg-transparent border-none outline-none p-0 cursor-pointer focus:ring-0 w-[115px]"
+                  title="Nhấp để thay đổi ngày kết thúc"
+                />
+              </div>
+
+              {/* TÌNH TRẠNG LẦN BẢO TRÌ */}
+              {(() => {
+                const activeCyclePercent = calculateCycleProgress(cycleTasks[activeCycle] || []);
+                const activeCycleStatus = getCycleStatus(activeCycle, activeCyclePercent);
+                return (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 border border-slate-200 bg-white rounded-lg text-xs font-semibold text-slate-700 shadow-3xs">
+                    <span className="uppercase text-[10px] text-slate-500 font-bold shrink-0">TÌNH TRẠNG:</span>
+                    <select
+                      value={activeCycleStatus}
+                      onChange={(e) => handleCycleStatusChange(e.target.value as CycleStatus)}
+                      className={`text-xs font-bold px-2 py-0.5 rounded-md border outline-none cursor-pointer transition ${getCycleStatusBadgeClass(activeCycleStatus)}`}
+                      title="Chọn tình trạng của lần bảo trì này"
+                    >
+                      {CYCLE_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt} className="bg-white text-slate-800">
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

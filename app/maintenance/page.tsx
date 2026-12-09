@@ -129,36 +129,136 @@ const calculateCycleProgress = (tasks: Task[]) => {
   return Math.round((completed / leafTasks.length) * 100);
 };
 
-// Helper: tính % tiến độ tổng thể (chỉ tính % nếu lần thực hiện hoàn thành 100%, trên tổng số lần thực hiện)
+// Helper: parse maintenance remark JSON safely
+const parseMaintenanceRemark = (t: any): { config: any; cycleMeta: any; tasksData: Record<string, Task[]> } => {
+  let config: any = {};
+  let cycleMeta: any = {};
+  let tasksData: Record<string, Task[]> = {};
+  if (t?.remark) {
+    try {
+      const parsed = typeof t.remark === "string" ? JSON.parse(t.remark) : t.remark;
+      if (parsed && typeof parsed === "object") {
+        config = parsed.config || {};
+        cycleMeta = parsed.cycleMeta || {};
+        if (parsed.tasks && typeof parsed.tasks === "object") {
+          tasksData = parsed.tasks;
+        } else if (parsed.taskLists && typeof parsed.taskLists === "object") {
+          Object.keys(parsed.taskLists).forEach(cKey => {
+            const all: Task[] = [];
+            (parsed.taskLists[cKey] || []).forEach((tl: any) => all.push(...(tl.tasks || [])));
+            tasksData[cKey] = all;
+          });
+        } else if (!parsed.config && !parsed.cycleMeta) {
+          tasksData = parsed;
+        }
+      }
+    } catch {}
+  }
+  return { config, cycleMeta, tasksData };
+};
+
+// Helper: xác định tình trạng chuẩn của 1 lần bảo trì
+const resolveMaintenanceCycleStatus = (
+  cycleNum: string,
+  tasks: Task[],
+  cycleMeta: any
+): "Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành" => {
+  const explicit = cycleMeta?.[cycleNum]?.status;
+  if (explicit === "Đang kế hoạch" || explicit === "Đang thực hiện" || explicit === "Hoàn thành") {
+    return explicit;
+  }
+  const percent = calculateCycleProgress(tasks || []);
+  if (percent === 100) return "Hoàn thành";
+  if (percent > 0) return "Đang thực hiện";
+  return "Đang kế hoạch";
+};
+
+// Helper: lấy thông tin lần đang thực hiện và thời gian bắt đầu/kết thúc của lần đang thực hiện hoặc lần đang kế hoạch gần nhất
+const getPlanExecutionSummary = (t: any): {
+  executionLabel: string;
+  startDate: string;
+  endDate: string;
+  refCycleNum: string | null;
+  refStatus: string | null;
+} => {
+  const total = parseInt(t?.hold_time) || 0;
+  if (total <= 0) {
+    return { executionLabel: "", startDate: "", endDate: "", refCycleNum: null, refStatus: null };
+  }
+
+  const { config, cycleMeta, tasksData } = parseMaintenanceRemark(t);
+
+  type CycleInfo = {
+    cycleNum: string;
+    index: number;
+    status: "Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành";
+    startDate: string;
+    endDate: string;
+  };
+
+  const cycles: CycleInfo[] = [];
+  for (let i = 1; i <= total; i++) {
+    const cKey = String(i);
+    const status = resolveMaintenanceCycleStatus(cKey, tasksData[cKey] || [], cycleMeta);
+    const startDate = getCycleStartDate(cKey, t.start_time, config, cycleMeta) || "";
+    const endDate = cycleMeta?.[cKey]?.endDate || "";
+    cycles.push({ cycleNum: cKey, index: i, status, startDate, endDate });
+  }
+
+  const inProgressCycles = cycles.filter(c => c.status === "Đang thực hiện");
+  const executionLabel = inProgressCycles.length > 0
+    ? inProgressCycles.map(c => `Lần ${c.cycleNum}`).join(", ")
+    : "";
+
+  let refCycle: CycleInfo | null = null;
+  if (inProgressCycles.length > 0) {
+    refCycle = inProgressCycles[0];
+  } else {
+    const plannedCycles = cycles.filter(c => c.status === "Đang kế hoạch");
+    if (plannedCycles.length > 0) {
+      // Chọn lần đang kế hoạch gần nhất theo thời gian bắt đầu sớm nhất (fallback theo thứ tự lần)
+      const sortedPlanned = [...plannedCycles].sort((a, b) => {
+        if (a.startDate && b.startDate) {
+          const cmp = a.startDate.localeCompare(b.startDate);
+          if (cmp !== 0) return cmp;
+        } else if (a.startDate) {
+          return -1;
+        } else if (b.startDate) {
+          return 1;
+        }
+        return a.index - b.index;
+      });
+      refCycle = sortedPlanned[0];
+    }
+  }
+
+  return {
+    executionLabel,
+    startDate: refCycle?.startDate || "",
+    endDate: refCycle?.endDate || "",
+    refCycleNum: refCycle?.cycleNum || null,
+    refStatus: refCycle?.status || null,
+  };
+};
+
+// Helper: tính % tiến độ tổng thể (tính % dựa trên số lần đã hoàn thành trên tổng số lần thực hiện)
 const calculatePlanProgress = (t: any): number => {
   const total = parseInt(t.hold_time) || 0;
   if (total <= 0) return 0;
   
   if (t.remark) {
-    try {
-      const parsed = JSON.parse(t.remark);
-      let tasksData = parsed?.tasks;
-      if (!tasksData && parsed?.taskLists) {
-        tasksData = {};
-        Object.keys(parsed.taskLists).forEach(cKey => {
-          const all: Task[] = [];
-          (parsed.taskLists[cKey] || []).forEach((tl: any) => all.push(...(tl.tasks || [])));
-          tasksData[cKey] = all;
-        });
-      } else if (!tasksData && !parsed.config) {
-        tasksData = parsed;
+    const { cycleMeta, tasksData } = parseMaintenanceRemark(t);
+    let completedCycles = 0;
+    for (let i = 1; i <= total; i++) {
+      const cKey = String(i);
+      const status = resolveMaintenanceCycleStatus(cKey, tasksData[cKey] || [], cycleMeta);
+      if (status === "Hoàn thành") {
+        completedCycles++;
       }
-      if (tasksData && typeof tasksData === "object") {
-        let completedCycles = 0;
-        for (let i = 1; i <= total; i++) {
-          const cycleTaskList = tasksData[String(i)] || [];
-          if (calculateCycleProgress(cycleTaskList) === 100) {
-            completedCycles++;
-          }
-        }
-        return Math.min(100, Math.round((completedCycles / total) * 100));
-      }
-    } catch (e) {}
+    }
+    if (completedCycles > 0 || Object.keys(tasksData).length > 0 || Object.keys(cycleMeta).length > 0) {
+      return Math.min(100, Math.round((completedCycles / total) * 100));
+    }
   }
   
   return parseInt(t.progress) || 0;
@@ -204,25 +304,30 @@ const getPlanStatus = (t: any, progressPercent: number): { label: string; status
     };
   }
 
-  // Check if any tasks exist in remark and have started or completed
+  // Check if any cycle is explicitly "Đang thực hiện"/"Hoàn thành" or any tasks have started/completed
   if (t.remark) {
-    try {
-      const parsed = JSON.parse(t.remark);
-      const tasksData = parsed?.tasks || (parsed && !parsed.config ? parsed : null);
-      if (tasksData && typeof tasksData === "object") {
-        for (const k in tasksData) {
-          const list = tasksData[k] || [];
-          if (list.some((task: Task) => task.status === "Đang thực hiện" || task.status === "Hoàn thành")) {
-            return {
-              label: "Processing",
-              statusKey: "Processing",
-              badgeClass: "bg-yellow-100 text-yellow-700",
-              barClass: "from-amber-400 to-orange-500",
-            };
-          }
-        }
+    const { cycleMeta, tasksData } = parseMaintenanceRemark(t);
+    for (const k in cycleMeta) {
+      if (cycleMeta[k]?.status === "Đang thực hiện" || cycleMeta[k]?.status === "Hoàn thành") {
+        return {
+          label: "Processing",
+          statusKey: "Processing",
+          badgeClass: "bg-yellow-100 text-yellow-700",
+          barClass: "from-amber-400 to-orange-500",
+        };
       }
-    } catch (e) {}
+    }
+    for (const k in tasksData) {
+      const list = tasksData[k] || [];
+      if (list.some((task: Task) => task.status === "Đang thực hiện" || task.status === "Hoàn thành")) {
+        return {
+          label: "Processing",
+          statusKey: "Processing",
+          badgeClass: "bg-yellow-100 text-yellow-700",
+          barClass: "from-amber-400 to-orange-500",
+        };
+      }
+    }
   }
 
   return {
@@ -349,11 +454,22 @@ export default function MaintenancePage() {
           const existing = new Set(nextOrder);
           const missing = MAINTENANCE_COLUMN_ORDER.filter(k => !existing.has(k));
           if (missing.length > 0) {
-            const contractIdx = nextOrder.indexOf("contract");
-            if (contractIdx !== -1) {
-              nextOrder.splice(contractIdx + 1, 0, ...missing);
-            } else {
-              nextOrder.push(...missing);
+            const contractNew = missing.filter(k => ["project_id", "signed_date", "expiry_date"].includes(k));
+            const cycleNew = missing.filter(k => ["current_execution", "cycle_start_date", "cycle_end_date"].includes(k));
+            const others = missing.filter(k => !contractNew.includes(k) && !cycleNew.includes(k));
+
+            if (contractNew.length > 0) {
+              const contractIdx = nextOrder.indexOf("contract");
+              if (contractIdx !== -1) nextOrder.splice(contractIdx + 1, 0, ...contractNew);
+              else nextOrder.push(...contractNew);
+            }
+            if (cycleNew.length > 0) {
+              const holdIdx = nextOrder.indexOf("hold_time");
+              if (holdIdx !== -1) nextOrder.splice(holdIdx + 1, 0, ...cycleNew);
+              else nextOrder.push(...cycleNew);
+            }
+            if (others.length > 0) {
+              nextOrder.push(...others);
             }
           }
           setColumnOrder(nextOrder);
@@ -361,7 +477,7 @@ export default function MaintenancePage() {
         if (parsed.visible && typeof parsed.visible === "object") {
           setVisibleColumns(prev => {
             const merged = { ...prev, ...parsed.visible };
-            ["project_id", "signed_date", "expiry_date"].forEach((colKey) => {
+            ["project_id", "signed_date", "expiry_date", "current_execution", "cycle_start_date", "cycle_end_date"].forEach((colKey) => {
               if (parsed.visible[colKey] === undefined) {
                 merged[colKey] = true;
               }
@@ -1014,8 +1130,13 @@ export default function MaintenancePage() {
       const notesText = getPlanNotes(t).toLowerCase();
       const notesMatch = !term || notesText.includes(term);
       const creatorMatch = !term || (t.creator_name || t.created_by || t.user_name || "")?.toLowerCase().includes(term);
+      const execSummary = getPlanExecutionSummary(t);
+      const execMatch = !term ||
+        execSummary.executionLabel.toLowerCase().includes(term) ||
+        formatContractDateVN(execSummary.startDate).toLowerCase().includes(term) ||
+        formatContractDateVN(execSummary.endDate).toLowerCase().includes(term);
       
-      const matchesSearch = !term || idMatch || custMatch || shortMatch || contrMatch || projectIdMatch || signedMatch || expiryMatch || notesMatch || creatorMatch;
+      const matchesSearch = !term || idMatch || custMatch || shortMatch || contrMatch || projectIdMatch || signedMatch || expiryMatch || notesMatch || creatorMatch || execMatch;
       
       const progressVal = calculatePlanProgress(t);
       const planStatus = getPlanStatus(t, progressVal);
@@ -2005,6 +2126,7 @@ export default function MaintenancePage() {
                     const statusInfo = getPlanStatus(t, progressVal);
                     const shortName = getCustomerShortName(t);
                     const notesText = getPlanNotes(t);
+                    const execSummary = getPlanExecutionSummary(t);
                     return (
                       <tr key={t.id || i} className="border-t border-slate-100 hover:bg-slate-50 transition">
                         {columnOrder.map((colKey) => {
@@ -2178,6 +2300,55 @@ export default function MaintenancePage() {
                                   className="px-3 py-2.5 text-center font-medium text-slate-500 border-r border-b border-slate-200 overflow-hidden"
                                 >
                                   <span className="line-clamp-2 break-all">{t.hold_time || 0}</span>
+                                </td>
+                              );
+                            case "current_execution":
+                              return (
+                                <td 
+                                  key="current_execution" 
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }} 
+                                  className="px-3 py-2.5 text-center border-r border-b border-slate-200 overflow-hidden"
+                                >
+                                  {execSummary.executionLabel ? (
+                                    <span
+                                      className="inline-block max-w-full px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 truncate"
+                                      title={`Đang thực hiện: ${execSummary.executionLabel}`}
+                                    >
+                                      {execSummary.executionLabel}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400 text-xs">—</span>
+                                  )}
+                                </td>
+                              );
+                            case "cycle_start_date":
+                              return (
+                                <td 
+                                  key="cycle_start_date" 
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }} 
+                                  className="px-3 py-2.5 text-center border-r border-b border-slate-200 overflow-hidden"
+                                >
+                                  <span
+                                    className={`text-xs font-medium whitespace-nowrap ${execSummary.startDate ? "text-slate-700" : "text-slate-400"}`}
+                                    title={execSummary.refCycleNum ? `Theo Lần ${execSummary.refCycleNum} (${execSummary.refStatus})` : ""}
+                                  >
+                                    {formatContractDateVN(execSummary.startDate)}
+                                  </span>
+                                </td>
+                              );
+                            case "cycle_end_date":
+                              return (
+                                <td 
+                                  key="cycle_end_date" 
+                                  style={{ width: `${w}px`, minWidth: `${w}px`, maxWidth: `${w}px` }} 
+                                  className="px-3 py-2.5 text-center border-r border-b border-slate-200 overflow-hidden"
+                                >
+                                  <span
+                                    className={`text-xs font-medium whitespace-nowrap ${execSummary.endDate ? "text-slate-700" : "text-slate-400"}`}
+                                    title={execSummary.refCycleNum ? `Theo Lần ${execSummary.refCycleNum} (${execSummary.refStatus})` : ""}
+                                  >
+                                    {formatContractDateVN(execSummary.endDate)}
+                                  </span>
                                 </td>
                               );
                             case "status":
