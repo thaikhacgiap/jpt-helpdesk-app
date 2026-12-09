@@ -457,7 +457,7 @@ export default function ProjectDetailPage() {
   // Plan Edit State
   const lastLocalActionTime = useRef<number>(0);
   const [isEditingPlan, setIsEditingPlan] = useState(false);
-  const [isHeaderHidden, setIsHeaderHidden] = useState(false);
+  const [isPlanFullscreen, setIsPlanFullscreen] = useState(false);
   const [isMoveMode, setIsMoveMode] = useState(false);
   const [moveModeDragIdx, setMoveModeDragIdx] = useState<number | null>(null);
   const [moveModeOverIdx, setMoveModeOverIdx] = useState<number | null>(null);
@@ -906,6 +906,89 @@ export default function ProjectDetailPage() {
   const [chatSending, setChatSending] = useState(false);
   const [isChatFullscreen, setIsChatFullscreen] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Browser Fullscreen API sync (ESC / F11 exit)
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const fsEl =
+        document.fullscreenElement ||
+        (document as any).webkitFullscreenElement ||
+        (document as any).msFullscreenElement;
+      if (!fsEl) {
+        setIsPlanFullscreen(false);
+        setIsChatFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
+  const enterBrowserFullscreen = async () => {
+    const docEl = document.documentElement as any;
+    const fsEl =
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).msFullscreenElement;
+    if (!fsEl) {
+      if (docEl.requestFullscreen) {
+        await docEl.requestFullscreen();
+      } else if (docEl.webkitRequestFullscreen) {
+        await docEl.webkitRequestFullscreen();
+      } else if (docEl.msRequestFullscreen) {
+        await docEl.msRequestFullscreen();
+      }
+    }
+  };
+
+  const exitBrowserFullscreen = async () => {
+    const fsEl =
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).msFullscreenElement;
+    if (fsEl) {
+      if (document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if ((document as any).webkitExitFullscreen) {
+        await (document as any).webkitExitFullscreen();
+      } else if ((document as any).msExitFullscreen) {
+        await (document as any).msExitFullscreen();
+      }
+    }
+  };
+
+  const togglePlanFullscreen = async () => {
+    if (!isPlanFullscreen) {
+      setIsPlanFullscreen(true);
+      try {
+        await enterBrowserFullscreen();
+      } catch {
+        // Fallback: keep fixed full-viewport overlay if browser blocks Fullscreen API
+      }
+    } else {
+      setIsPlanFullscreen(false);
+      try {
+        await exitBrowserFullscreen();
+      } catch {}
+    }
+  };
+
+  const toggleChatFullscreen = async () => {
+    if (!isChatFullscreen) {
+      setIsChatFullscreen(true);
+      try {
+        await enterBrowserFullscreen();
+      } catch {}
+    } else {
+      setIsChatFullscreen(false);
+      try {
+        await exitBrowserFullscreen();
+      } catch {}
+    }
+  };
 
   // Create Task Request Modal State (from Plan row action button)
   const [taskRequestModalOpen, setTaskRequestModalOpen] = useState(false);
@@ -3437,41 +3520,15 @@ export default function ProjectDetailPage() {
   return (
     <MainLayout>
       {/* Subheader Back Link */}
-      {!isHeaderHidden && (
-        <div className="mb-4">
-          <Link href="/projects" className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-500 hover:text-blue-600 transition">
-            <ArrowLeft size={16} />
-            <span>Danh sách dự án</span>
-          </Link>
-        </div>
-      )}
-
-      {/* Mini Bar when Header is Hidden */}
-      {isHeaderHidden && (
-        <div className="mb-3 px-4 py-2 bg-slate-900 text-white rounded-xl shadow-md flex items-center justify-between text-xs animate-in fade-in duration-200">
-          <div className="flex items-center gap-2.5 truncate">
-            <span className="font-mono font-bold bg-blue-600 text-white px-2 py-0.5 rounded text-[10px]">
-              {project.code}
-            </span>
-            <span className="font-bold truncate">{project.name}</span>
-            <span className="text-slate-400 text-[11px] hidden md:inline">({project.customer})</span>
-            <span className="text-blue-400 font-semibold text-[11px]">Tiến độ: {project.progress}%</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsHeaderHidden(false)}
-            className="flex items-center gap-1.5 px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-semibold transition shrink-0 ml-2 cursor-pointer"
-            title="Hiện lại toàn bộ thông tin dự án phía trên"
-          >
-            <Eye size={13} />
-            <span>Unhide (Hiện thông tin trên)</span>
-          </button>
-        </div>
-      )}
+      <div className="mb-4">
+        <Link href="/projects" className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-500 hover:text-blue-600 transition">
+          <ArrowLeft size={16} />
+          <span>Danh sách dự án</span>
+        </Link>
+      </div>
 
       {/* Project Banner Card with Integrated Tabs */}
-      {!isHeaderHidden && (
-        <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm mb-4 overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm mb-4 overflow-hidden">
         <div className="px-5 py-2.5 pb-0">
           {/* Row 1: Code, Customer, PM, Time (Upper Row) */}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pb-2.5 border-b border-slate-100 text-xs text-slate-500 font-medium">
@@ -3666,7 +3723,6 @@ export default function ProjectDetailPage() {
           </button>
         </div>
       </div>
-    )}
 
       {/* Tabs Content */}
       <div className="space-y-6">
@@ -4193,9 +4249,15 @@ export default function ProjectDetailPage() {
 
         {/* TAB 1: PLAN */}
         {activeTab === "plan" && (
-          <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm overflow-hidden">
+          <div
+            className={`bg-white overflow-hidden ${
+              isPlanFullscreen
+                ? "fixed inset-0 z-40 h-screen w-screen rounded-none border-0 flex flex-col"
+                : "rounded-2xl border border-slate-200/60 shadow-sm"
+            }`}
+          >
             {/* Unified Single-Line Toolbar Header */}
-            <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-3 flex-wrap">
+            <div className="shrink-0 px-5 py-2.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-3 flex-wrap">
               {/* Left: Sub-Plan Switcher Pills */}
               <div className="flex items-center gap-1.5 p-1 bg-slate-200/60 rounded-xl border border-slate-300/50 flex-wrap">
                 {/* M-Plan Pill */}
@@ -4316,16 +4378,16 @@ export default function ProjectDetailPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsHeaderHidden(!isHeaderHidden)}
+                    onClick={togglePlanFullscreen}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                      isHeaderHidden
-                        ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-sm"
+                      isPlanFullscreen
+                        ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-sm"
                         : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
                     }`}
-                    title={isHeaderHidden ? "Hiện lại thông tin dự án phía trên (Unhide)" : "Ẩn thông tin dự án phía trên (Hide) để mở rộng bảng"}
+                    title={isPlanFullscreen ? "Thoát chế độ toàn màn hình (ESC)" : "Hiển thị toàn màn hình"}
                   >
-                    {isHeaderHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                    <span>{isHeaderHidden ? "Unhide" : "Hide"}</span>
+                    {isPlanFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                    <span>{isPlanFullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
                   </button>
                 </div>
               ) : (
@@ -4469,21 +4531,6 @@ export default function ProjectDetailPage() {
                     )}
                   </div>
 
-                  {/* Nút Ẩn / Hiện thông tin dự án phía trên (Hide / Unhide) */}
-                  <button
-                    type="button"
-                    onClick={() => setIsHeaderHidden(!isHeaderHidden)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                      isHeaderHidden
-                        ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-sm"
-                        : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
-                    }`}
-                    title={isHeaderHidden ? "Hiện lại thông tin dự án phía trên (Unhide)" : "Ẩn thông tin dự án phía trên (Hide) để mở rộng bảng danh mục công việc"}
-                  >
-                    {isHeaderHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                    <span>{isHeaderHidden ? "Unhide" : "Hide"}</span>
-                  </button>
-
                   {/* Nút Khóa / Mở khóa cột */}
                   {selectedColKey && (
                     <button
@@ -4532,6 +4579,21 @@ export default function ProjectDetailPage() {
                     </button>
                   )}
 
+                  {/* Nút Fullscreen (ngoài cùng bên phải) */}
+                  <button
+                    type="button"
+                    onClick={togglePlanFullscreen}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      isPlanFullscreen
+                        ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-sm"
+                        : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
+                    }`}
+                    title={isPlanFullscreen ? "Thoát chế độ toàn màn hình (ESC)" : "Hiển thị toàn bộ màn hình"}
+                  >
+                    {isPlanFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                    <span>{isPlanFullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
+                  </button>
+
                   <input
                     id="plan-import-file"
                     type="file"
@@ -4545,7 +4607,7 @@ export default function ProjectDetailPage() {
 
             {/* Move Mode Notice Banner */}
             {isMoveMode && (
-              <div className="mx-6 my-2.5 px-4 py-2 bg-indigo-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3 text-xs text-indigo-900 shadow-2xs">
+              <div className="shrink-0 mx-6 my-2.5 px-4 py-2 bg-indigo-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3 text-xs text-indigo-900 shadow-2xs">
                 <div className="flex items-center gap-2">
                   <span className="relative flex h-2 w-2">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
@@ -4566,7 +4628,7 @@ export default function ProjectDetailPage() {
             )}
 
             {/* Plan Spreadsheet Table Container with Sticky Header & Scrollable Body */}
-            <div className={`overflow-x-auto overflow-y-auto ${isHeaderHidden ? "h-[calc(100vh-125px)] min-h-[500px]" : "h-[calc(100vh-275px)] min-h-[420px]"} relative bg-white scrollbar-thin`}>
+            <div className={`overflow-x-auto overflow-y-auto ${isPlanFullscreen ? "flex-1 min-h-0" : "h-[calc(100vh-275px)] min-h-[420px]"} relative bg-white scrollbar-thin`}>
               <table 
                 style={{ minWidth: `${totalTableWidth}px`, width: "max-content", tableLayout: "fixed" }} 
                 className="w-full text-left border-separate border-spacing-0 text-xs border-l border-slate-200"
@@ -6206,10 +6268,8 @@ export default function ProjectDetailPage() {
             <div
               className={`bg-white overflow-hidden flex flex-col ${
                 isChatFullscreen
-                  ? "fixed inset-0 z-50 h-screen w-screen rounded-none border-0"
-                  : isHeaderHidden
-                    ? "rounded-2xl border border-slate-200/70 shadow-sm h-[calc(100vh-76px)] min-h-[520px]"
-                    : "rounded-2xl border border-slate-200/70 shadow-sm h-[calc(100vh-204px)] min-h-[480px]"
+                  ? "fixed inset-0 z-40 h-screen w-screen rounded-none border-0"
+                  : "rounded-2xl border border-slate-200/70 shadow-sm h-[calc(100vh-204px)] min-h-[480px]"
               }`}
             >
               {/* Chat Header */}
@@ -6254,13 +6314,13 @@ export default function ProjectDetailPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsChatFullscreen((prev) => !prev)}
+                    onClick={toggleChatFullscreen}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 ${
                       isChatFullscreen
                         ? "bg-blue-600 text-white border-blue-600 hover:bg-blue-700"
                         : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800"
                     }`}
-                    title={isChatFullscreen ? "Thu gọn khung chat" : "Mở toàn màn hình"}
+                    title={isChatFullscreen ? "Thoát chế độ toàn màn hình (ESC)" : "Hiển thị toàn bộ màn hình"}
                   >
                     {isChatFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                     <span className="hidden md:inline">{isChatFullscreen ? "Thu gọn" : "Toàn màn hình"}</span>
