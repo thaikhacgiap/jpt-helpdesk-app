@@ -102,7 +102,9 @@ import {
   Check,
   Send,
   Search,
-  ClipboardList
+  ClipboardList,
+  Maximize2,
+  Minimize2
 } from "lucide-react";
 
 const TABLE_COLUMNS = [
@@ -280,11 +282,23 @@ function InlineDateCell({
     }
   }, [isEditing]);
 
-  const formatDisplay = (valStr?: string) => {
+  const normalizeToIso = (valStr?: string) => {
     if (!valStr) return "";
-    const parts = valStr.split("-");
+    const str = String(valStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+    const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+    return str;
+  };
+
+  const isoValue = normalizeToIso(value);
+
+  const formatDisplay = (valStr?: string) => {
+    const iso = normalizeToIso(valStr);
+    if (!iso) return "";
+    const parts = iso.split("-");
     if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    return valStr;
+    return iso;
   };
 
   if (disabled) {
@@ -296,7 +310,7 @@ function InlineDateCell({
       <input
         ref={inputRef}
         type="date"
-        defaultValue={value || ""}
+        defaultValue={isoValue}
         onChange={(e) => {
           onChange(e.target.value);
         }}
@@ -320,8 +334,8 @@ function InlineDateCell({
       className="cursor-pointer py-1 px-1.5 rounded hover:bg-blue-50/80 border border-transparent hover:border-blue-300 transition text-center select-none"
       title="Bấm vào để thay đổi thời gian"
     >
-      <span className={value ? "text-slate-700 font-medium text-xs" : "text-slate-400 text-xs"}>
-        {value ? formatDisplay(value) : "—"}
+      <span className={isoValue ? "text-slate-700 font-medium text-xs" : "text-slate-400 text-xs"}>
+        {isoValue ? formatDisplay(isoValue) : "—"}
       </span>
     </div>
   );
@@ -890,6 +904,7 @@ export default function ProjectDetailPage() {
   const [chatTaskRef, setChatTaskRef] = useState("");
   const [chatSearch, setChatSearch] = useState("");
   const [chatSending, setChatSending] = useState(false);
+  const [isChatFullscreen, setIsChatFullscreen] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Create Task Request Modal State (from Plan row action button)
@@ -1780,7 +1795,8 @@ export default function ProjectDetailPage() {
       actualEndDate: validProgress === 100 ? (newPlan[idx].actualEndDate || new Date().toISOString().split("T")[0]) : (validProgress === 0 ? "" : newPlan[idx].actualEndDate)
     };
 
-    saveCurrentPlanTasks(newPlan);
+    const synced = syncPlanProgressHierarchy(newPlan);
+    saveCurrentPlanTasks(synced);
   };
 
   const handleInlineTaskTitleBlur = (task: ProjectTask, idx: number, newTitle: string) => {
@@ -1857,8 +1873,8 @@ export default function ProjectDetailPage() {
       title: "",
       phase: "Phase 1: Chuẩn bị",
       assignee: "",
-      startDate: project?.startDate || "",
-      endDate: project?.endDate || "",
+      startDate: level === 'phase' ? "" : (project?.startDate || ""),
+      endDate: level === 'phase' ? "" : (project?.endDate || ""),
       status: "Todo" as ProjectTask["status"],
       progress: 0,
       level,
@@ -2125,9 +2141,10 @@ export default function ProjectDetailPage() {
     const [movedItem] = newPlan.splice(fromIdx, 1);
     newPlan.splice(toIdx, 0, movedItem);
     const reindexed = autoAssignTaskIndices(newPlan);
+    const synced = syncPlanProgressHierarchy(reindexed);
     
     // Cập nhật state và lưu
-    saveCurrentPlanTasks(reindexed);
+    saveCurrentPlanTasks(synced);
   };
 
   const handleMovePlanRowToPosition = (fromIdx: number, targetRowVal: string | number) => {
@@ -2281,7 +2298,7 @@ export default function ProjectDetailPage() {
           manager: project.manager,
           startDate: project.startDate,
           endDate: project.endDate,
-          plan: isTemplate ? [] : currentPlanTasks,
+          plan: isTemplate ? [] : syncPlanProgressHierarchy(currentPlanTasks),
           isTemplate,
         }),
       });
@@ -2374,7 +2391,8 @@ export default function ProjectDetailPage() {
         ["3.2", "Ký biên bản nghiệm thu đưa vào vận hành", "2026-10-29", "2026-10-31", "", "", "John D.", "0%", "Chưa thực hiện", "Nghiệm thu chính thức"],
       ];
     } else {
-      rows = currentPlanTasks.map((t, idx) => {
+      const syncedExportTasks = syncPlanProgressHierarchy(currentPlanTasks);
+      rows = syncedExportTasks.map((t, idx) => {
         const levelLabel = resolveTaskLevel(t);
         const isPhase = levelLabel === "Phase";
         const viStatus = statusMapVi[t.status] || t.status || "Chưa thực hiện";
@@ -2468,8 +2486,8 @@ export default function ProjectDetailPage() {
             title: t.title || "Công việc chưa đặt tên",
             phase: t.phase || "Phase 1: Chuẩn bị",
             assignee: t.assignee || "",
-            startDate: normalizeDateInput(t.startDate) || project.startDate,
-            endDate: normalizeDateInput(t.endDate) || project.endDate,
+            startDate: t.isHeader ? normalizeDateInput(t.startDate) : (normalizeDateInput(t.startDate) || project.startDate),
+            endDate: t.isHeader ? normalizeDateInput(t.endDate) : (normalizeDateInput(t.endDate) || project.endDate),
             status: (t.status === "Completed" || t.status === "In Progress" || t.status === "Todo") ? t.status : "Todo",
             progress: typeof t.progress === "number" ? t.progress : (t.status === "Completed" ? 100 : 0),
             taskIndex: t.taskIndex,
@@ -2481,11 +2499,12 @@ export default function ProjectDetailPage() {
           }));
 
           const reindexed = autoAssignTaskIndices(validated);
-          await saveCurrentPlanTasksAsync(reindexed, `Nhập dữ liệu kế hoạch [${currentPlanName}] từ tệp JSON thành công (${reindexed.length} công việc)`);
+          const synced = syncPlanProgressHierarchy(reindexed);
+          await saveCurrentPlanTasksAsync(synced, `Nhập dữ liệu kế hoạch [${currentPlanName}] từ tệp JSON thành công (${synced.length} công việc)`);
           const latest = getProjectById(project.id);
           if (latest) setProject({ ...latest });
-          setTempPlan(reindexed);
-          alert(`Đã nhập thành công ${reindexed.length} công việc vào [${currentPlanName}] từ file JSON!`);
+          setTempPlan(synced);
+          alert(`Đã nhập thành công ${synced.length} công việc vào [${currentPlanName}] từ file JSON!`);
           return;
         } else {
           throw new Error("File JSON không chứa danh sách mảng công việc hợp lệ.");
@@ -2630,8 +2649,8 @@ export default function ProjectDetailPage() {
           title: cleanTitle,
           phase: isHeader ? cleanTitle : currentPhaseTitle,
           assignee: isHeader ? "" : assignee,
-          startDate: normalizeDateInput(rawStart) || project.startDate,
-          endDate: normalizeDateInput(rawEnd) || project.endDate,
+          startDate: isHeader ? normalizeDateInput(rawStart) : (normalizeDateInput(rawStart) || project.startDate),
+          endDate: isHeader ? normalizeDateInput(rawEnd) : (normalizeDateInput(rawEnd) || project.endDate),
           actualStartDate: normalizeDateInput(rawActualStart),
           actualEndDate: normalizeDateInput(rawActualEnd),
           status,
@@ -2650,18 +2669,19 @@ export default function ProjectDetailPage() {
       }
 
       const reindexed = autoAssignTaskIndices(parsedTasks);
-      const phaseCount = reindexed.filter(t => t.level === 'phase').length;
-      const mainCount = reindexed.filter(t => t.level === 'main').length;
-      const subCount = reindexed.filter(t => t.level === 'sub').length;
+      const synced = syncPlanProgressHierarchy(reindexed);
+      const phaseCount = synced.filter(t => t.level === 'phase').length;
+      const mainCount = synced.filter(t => t.level === 'main').length;
+      const subCount = synced.filter(t => t.level === 'sub').length;
 
       await saveCurrentPlanTasksAsync(
-        reindexed,
-        `Nhập dữ liệu kế hoạch [${currentPlanName}] từ tệp "${file.name}" thành công (${reindexed.length} dòng: ${phaseCount} Phase, ${mainCount} Main task, ${subCount} Sub task)`
+        synced,
+        `Nhập dữ liệu kế hoạch [${currentPlanName}] từ tệp "${file.name}" thành công (${synced.length} dòng: ${phaseCount} Phase, ${mainCount} Main task, ${subCount} Sub task)`
       );
 
       const latest = getProjectById(project.id);
       if (latest) setProject({ ...latest });
-      setTempPlan(reindexed);
+      setTempPlan(synced);
 
       alert(
         `Đã nhập thành công ${reindexed.length} hạng mục (${phaseCount} Phase, ${mainCount} Main task, ${subCount} Sub task) vào [${currentPlanName}] từ file "${file.name}"!`
@@ -2682,11 +2702,109 @@ export default function ProjectDetailPage() {
 
   const formatDate = (dateStr: string | undefined) => {
     if (!dateStr) return "";
+    const iso = normalizeDateInput(dateStr);
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const parts = iso.split('-');
+      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    }
     const parts = dateStr.split('-');
     if (parts.length === 3) {
       return `${parts[2]}/${parts[1]}/${parts[0]}`;
     }
     return dateStr;
+  };
+
+  // Helper: chronological min & max from an array of date strings (returns YYYY-MM-DD)
+  const getChronologicalDateBounds = (dates: (string | undefined | null)[]): { min: string; max: string } => {
+    const valid = dates
+      .map(d => normalizeDateInput(d))
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    return {
+      min: valid.length > 0 ? valid[0] : "",
+      max: valid.length > 0 ? valid[valid.length - 1] : "",
+    };
+  };
+
+  // Helper: map task level to numeric depth (Phase=1, Main=2, Sub=3, Child=4)
+  const getTaskDepth = (task: ProjectTask): number => {
+    const lvl = resolveTaskLevel(task);
+    if (lvl === 'Phase') return 1;
+    if (lvl === 'Main task') return 2;
+    if (lvl === 'Sub task') return 3;
+    return 4;
+  };
+
+  // Helper: get direct child tasks (with their indices) under any parent row
+  const getDirectChildrenWithIndex = (plan: ProjectTask[], parentIdx: number): { task: ProjectTask; index: number }[] => {
+    const parent = plan[parentIdx];
+    if (!parent) return [];
+    const parentDepth = getTaskDepth(parent);
+    const result: { task: ProjectTask; index: number }[] = [];
+    let minChildDepthSeen = Infinity;
+
+    for (let i = parentIdx + 1; i < plan.length; i++) {
+      const t = plan[i];
+      const d = getTaskDepth(t);
+      if (d <= parentDepth) break;
+      if (d < minChildDepthSeen) {
+        minChildDepthSeen = d;
+      }
+      if (d === parentDepth + 1) {
+        result.push({ task: t, index: i });
+      }
+    }
+
+    // Fallback: if a parent skips a level (e.g. Phase directly containing Sub tasks, or Main directly containing Child tasks)
+    if (result.length === 0 && minChildDepthSeen < Infinity) {
+      for (let i = parentIdx + 1; i < plan.length; i++) {
+        const t = plan[i];
+        const d = getTaskDepth(t);
+        if (d <= parentDepth) break;
+        if (d === minChildDepthSeen) {
+          result.push({ task: t, index: i });
+        }
+      }
+    }
+
+    return result;
+  };
+
+  // Helper: get all descendant leaf tasks under a parent row (smallest tasks in its subtree)
+  const getDescendantLeafTasks = (plan: ProjectTask[], parentIdx: number): ProjectTask[] => {
+    const parent = plan[parentIdx];
+    if (!parent) return [];
+    const parentDepth = getTaskDepth(parent);
+    const subtreeIndices: number[] = [];
+    for (let i = parentIdx + 1; i < plan.length; i++) {
+      const d = getTaskDepth(plan[i]);
+      if (d <= parentDepth) break;
+      subtreeIndices.push(i);
+    }
+    if (subtreeIndices.length === 0) return [];
+    return subtreeIndices
+      .filter((idx) => {
+        const curDepth = getTaskDepth(plan[idx]);
+        const nextDepth = idx + 1 < plan.length ? getTaskDepth(plan[idx + 1]) : 0;
+        return nextDepth <= curDepth;
+      })
+      .map(idx => plan[idx]);
+  };
+
+  // Helper: compute overall plan min startDate and max endDate from all leaf tasks
+  const getPlanDateBounds = (plan?: ProjectTask[]): { startDate: string; endDate: string } => {
+    if (!plan || plan.length === 0) return { startDate: "", endDate: "" };
+    const leafTasks = plan.filter((t, i) => {
+      const d = getTaskDepth(t);
+      if (d === 1) return false;
+      const nextDepth = i + 1 < plan.length ? getTaskDepth(plan[i + 1]) : 0;
+      return nextDepth <= d;
+    });
+    const source = leafTasks.length > 0 ? leafTasks : plan;
+    return {
+      startDate: getChronologicalDateBounds(source.map(t => t.startDate)).min,
+      endDate: getChronologicalDateBounds(source.map(t => t.endDate)).max,
+    };
   };
 
   // 1. Get sub-tasks belonging to a header by position (reliable — no phase string matching)
@@ -2765,48 +2883,105 @@ export default function ProjectDetailPage() {
     return Math.max(0, Math.min(100, p));
   };
 
-  // 2c. Compute stats for a Sub task: % của sub task = tỷ lệ % của child tasks (nếu có child tasks)
+  // 2c. Compute stats for a Sub task: % và thời gian (min start / max end) từ child tasks (nếu có)
   const getSubTaskStats = (plan: ProjectTask[], subIdx: number) => {
     const task = plan[subIdx];
-    if (!task) return { hasChildren: false, progress: 0, children: [] as ProjectTask[] };
+    if (!task) {
+      return {
+        hasChildren: false,
+        progress: 0,
+        children: [] as ProjectTask[],
+        startDate: "",
+        endDate: "",
+        actualStartDate: "",
+        actualEndDate: ""
+      };
+    }
     const children = getChildrenForSubTask(plan, subIdx);
     if (children.length === 0) {
       return {
         hasChildren: false,
         progress: normalizeTaskProgress(task),
-        children: []
+        children: [] as ProjectTask[],
+        startDate: normalizeDateInput(task.startDate),
+        endDate: normalizeDateInput(task.endDate),
+        actualStartDate: normalizeDateInput(task.actualStartDate),
+        actualEndDate: normalizeDateInput(task.actualEndDate)
       };
     }
     const progress = Math.round(children.reduce((s, t) => s + normalizeTaskProgress(t), 0) / children.length);
+    const startDate = getChronologicalDateBounds(children.map(c => c.startDate)).min;
+    const endDate = getChronologicalDateBounds(children.map(c => c.endDate)).max;
+    const actualStartDate = getChronologicalDateBounds(children.map(c => c.actualStartDate)).min;
+    const allDone = children.every(c => c.status === 'Completed' || normalizeTaskProgress(c) === 100);
+    const actualEndDate = allDone ? getChronologicalDateBounds(children.map(c => c.actualEndDate)).max : "";
     return {
       hasChildren: true,
       progress,
-      children
+      children,
+      startDate,
+      endDate,
+      actualStartDate,
+      actualEndDate
     };
   };
 
-  // 3. Compute stats for a Main task: % của main task = tỷ lệ % của sub task
+  // 3. Compute stats for a Main task: % và thời gian (min start / max end) từ các task nhỏ trực thuộc
   const getMainTaskStats = (plan: ProjectTask[], mainIdx: number) => {
     const task = plan[mainIdx];
-    if (!task) return { hasSubs: false, progress: 0, subs: [] as ProjectTask[] };
-    const subs = getSubTasksForMainTask(plan, mainIdx);
-    if (subs.length === 0) {
+    if (!task) {
+      return {
+        hasSubs: false,
+        progress: 0,
+        subs: [] as ProjectTask[],
+        startDate: "",
+        endDate: "",
+        actualStartDate: "",
+        actualEndDate: ""
+      };
+    }
+    const directChildren = getDirectChildrenWithIndex(plan, mainIdx);
+    if (directChildren.length === 0) {
       return {
         hasSubs: false,
         progress: normalizeTaskProgress(task),
-        subs: []
+        subs: [] as ProjectTask[],
+        startDate: normalizeDateInput(task.startDate),
+        endDate: normalizeDateInput(task.endDate),
+        actualStartDate: normalizeDateInput(task.actualStartDate),
+        actualEndDate: normalizeDateInput(task.actualEndDate)
       };
     }
-    const progress = Math.round(subs.reduce((s, t) => {
-      const tIdx = plan.indexOf(t);
-      const subStat = tIdx >= 0 ? getSubTaskStats(plan, tIdx) : { progress: normalizeTaskProgress(t) };
-      return s + subStat.progress;
-    }, 0) / subs.length);
+
+    const childStats = directChildren.map(item => {
+      if (resolveTaskLevel(item.task) === 'Sub task') {
+        return getSubTaskStats(plan, item.index);
+      }
+      return {
+        progress: normalizeTaskProgress(item.task),
+        startDate: normalizeDateInput(item.task.startDate),
+        endDate: normalizeDateInput(item.task.endDate),
+        actualStartDate: normalizeDateInput(item.task.actualStartDate),
+        actualEndDate: normalizeDateInput(item.task.actualEndDate),
+      };
+    });
+
+    const progress = Math.round(childStats.reduce((s, cs) => s + cs.progress, 0) / childStats.length);
+    const leafTasks = getDescendantLeafTasks(plan, mainIdx);
+    const startDate = getChronologicalDateBounds(leafTasks.map(t => t.startDate)).min;
+    const endDate = getChronologicalDateBounds(leafTasks.map(t => t.endDate)).max;
+    const actualStartDate = getChronologicalDateBounds(leafTasks.map(t => t.actualStartDate)).min;
+    const allDone = leafTasks.length > 0 && leafTasks.every(t => t.status === 'Completed' || normalizeTaskProgress(t) === 100);
+    const actualEndDate = allDone ? getChronologicalDateBounds(leafTasks.map(t => t.actualEndDate)).max : "";
 
     return {
       hasSubs: true,
       progress,
-      subs
+      subs: directChildren.map(d => d.task),
+      startDate,
+      endDate,
+      actualStartDate,
+      actualEndDate
     };
   };
 
@@ -2823,10 +2998,11 @@ export default function ProjectDetailPage() {
     return result;
   };
 
-  // 5. Compute stats for a Phase: của Phase = tỷ lệ % của main tasks
+  // 5. Compute stats for a Phase: % từ main tasks, thời gian (min start / max end) từ các task nhỏ nhất trực thuộc
   const getPhaseStats = (plan: ProjectTask[], headerIdx: number) => {
     const subs = getSubTasksForHeader(plan, headerIdx);
     const mainTasks = getMainTasksForPhase(plan, headerIdx);
+    const leafTasks = getDescendantLeafTasks(plan, headerIdx);
 
     // Assignees: unique union from all tasks under this phase
     const allNames = subs.flatMap(t => t.assignee ? t.assignee.split(',').map(n => n.trim()).filter(Boolean) : []);
@@ -2844,18 +3020,72 @@ export default function ProjectDetailPage() {
       progress = Math.round(subs.reduce((s, t) => s + normalizeTaskProgress(t), 0) / subs.length);
     }
 
-    // Start date: earliest planned start date
-    const startDates = subs.map(t => t.startDate).filter(Boolean).sort();
-    const startDate = startDates[0] || '';
-    // Actual end date: latest actualEndDate only when ALL sub-tasks are Completed
-    const allDone = subs.length > 0 && subs.every(t => t.status === 'Completed');
-    const actualEndDates = subs.map(t => t.actualEndDate).filter(Boolean).sort();
-    const actualEndDate = allDone && actualEndDates.length > 0 ? actualEndDates[actualEndDates.length - 1] : '';
-    // End date: latest planned end date
-    const endDates = subs.map(t => t.endDate).filter(Boolean).sort();
-    const endDate = endDates.length > 0 ? endDates[endDates.length - 1] : '';
+    // Dates: strict chronological min startDate & max endDate of descendant leaf tasks (never polluted by stale parent dates)
+    const dateSource = leafTasks.length > 0 ? leafTasks : subs;
+    const startDate = getChronologicalDateBounds(dateSource.map(t => t.startDate)).min;
+    const endDate = getChronologicalDateBounds(dateSource.map(t => t.endDate)).max;
+    const actualStartDate = getChronologicalDateBounds(dateSource.map(t => t.actualStartDate)).min;
+    const allDone = dateSource.length > 0 && dateSource.every(t => t.status === 'Completed' || normalizeTaskProgress(t) === 100);
+    const actualEndDate = allDone ? getChronologicalDateBounds(dateSource.map(t => t.actualEndDate)).max : '';
 
-    return { assignees, progress, startDate, endDate, actualEndDate };
+    return { assignees, progress, startDate, endDate, actualStartDate, actualEndDate };
+  };
+
+  // 5b. Get resolved dates (min startDate, max endDate, min actualStartDate, max actualEndDate) for any row in hierarchy
+  const getResolvedTaskDates = (plan: ProjectTask[], idx: number): {
+    startDate: string;
+    endDate: string;
+    actualStartDate: string;
+    actualEndDate: string;
+    isAuto: boolean;
+  } => {
+    const task = plan[idx];
+    if (!task) {
+      return { startDate: "", endDate: "", actualStartDate: "", actualEndDate: "", isAuto: false };
+    }
+    const lvl = resolveTaskLevel(task);
+
+    if (lvl === 'Phase' || task.isHeader) {
+      const stats = getPhaseStats(plan, idx);
+      return {
+        startDate: stats.startDate,
+        endDate: stats.endDate,
+        actualStartDate: stats.actualStartDate,
+        actualEndDate: stats.actualEndDate,
+        isAuto: true
+      };
+    }
+    if (lvl === 'Main task') {
+      const stats = getMainTaskStats(plan, idx);
+      if (stats.hasSubs) {
+        return {
+          startDate: stats.startDate,
+          endDate: stats.endDate,
+          actualStartDate: stats.actualStartDate,
+          actualEndDate: stats.actualEndDate,
+          isAuto: true
+        };
+      }
+    }
+    if (lvl === 'Sub task') {
+      const stats = getSubTaskStats(plan, idx);
+      if (stats.hasChildren) {
+        return {
+          startDate: stats.startDate,
+          endDate: stats.endDate,
+          actualStartDate: stats.actualStartDate,
+          actualEndDate: stats.actualEndDate,
+          isAuto: true
+        };
+      }
+    }
+    return {
+      startDate: normalizeDateInput(task.startDate),
+      endDate: normalizeDateInput(task.endDate),
+      actualStartDate: normalizeDateInput(task.actualStartDate),
+      actualEndDate: normalizeDateInput(task.actualEndDate),
+      isAuto: false
+    };
   };
 
   // 6. Get resolved progress for any task in hierarchy
@@ -2882,10 +3112,16 @@ export default function ProjectDetailPage() {
     return { progress: normalizeTaskProgress(task), isAuto: false };
   };
 
-  // 7. Synchronize progress and status across the 4-level hierarchy:
+  // 7. Synchronize progress, status, and min/max dates across the 4-level hierarchy:
   // Child task -> Sub task -> Main task -> Phase
   const syncPlanProgressHierarchy = (plan: ProjectTask[]): ProjectTask[] => {
-    const updated = plan.map(t => ({ ...t }));
+    const updated = plan.map(t => ({
+      ...t,
+      startDate: normalizeDateInput(t.startDate),
+      endDate: normalizeDateInput(t.endDate),
+      actualStartDate: normalizeDateInput(t.actualStartDate),
+      actualEndDate: normalizeDateInput(t.actualEndDate),
+    }));
 
     // Step A: Update Sub tasks from Child tasks (Level 4 -> Level 3)
     for (let i = 0; i < updated.length; i++) {
@@ -2893,63 +3129,80 @@ export default function ProjectDetailPage() {
       if (resolveTaskLevel(t) === 'Sub task' && !t.isHeader) {
         const children = getChildrenForSubTask(updated, i);
         if (children.length > 0) {
-          const avg = Math.round(children.reduce((s, c) => s + (c.progress || 0), 0) / children.length);
+          const avg = Math.round(children.reduce((s, c) => s + normalizeTaskProgress(c), 0) / children.length);
           t.progress = avg;
+          t.startDate = getChronologicalDateBounds(children.map(c => c.startDate)).min;
+          t.endDate = getChronologicalDateBounds(children.map(c => c.endDate)).max;
+          t.actualStartDate = getChronologicalDateBounds(children.map(c => c.actualStartDate)).min;
           if (avg === 100) {
             t.status = 'Completed';
-            if (!t.actualEndDate) t.actualEndDate = new Date().toISOString().split('T')[0];
+            t.actualEndDate = getChronologicalDateBounds(children.map(c => c.actualEndDate)).max || t.actualEndDate || new Date().toISOString().split('T')[0];
           } else if (avg > 0) {
             t.status = 'In Progress';
+            t.actualEndDate = '';
           } else {
             t.status = 'Todo';
+            t.actualEndDate = '';
           }
         }
       }
     }
 
-    // Step B: Update Main tasks from Sub tasks (Level 3 -> Level 2)
+    // Step B: Update Main tasks from Sub/Child tasks (Level 3/4 -> Level 2)
     for (let i = 0; i < updated.length; i++) {
       const t = updated[i];
       if (resolveTaskLevel(t) === 'Main task' && !t.isHeader) {
-        const subs = getSubTasksForMainTask(updated, i);
-        if (subs.length > 0) {
-          const avg = Math.round(subs.reduce((s, sub) => s + (sub.progress || 0), 0) / subs.length);
+        const directChildren = getDirectChildrenWithIndex(updated, i);
+        if (directChildren.length > 0) {
+          const avg = Math.round(directChildren.reduce((s, item) => s + normalizeTaskProgress(updated[item.index]), 0) / directChildren.length);
+          const leafTasks = getDescendantLeafTasks(updated, i);
           t.progress = avg;
+          t.startDate = getChronologicalDateBounds(leafTasks.map(c => c.startDate)).min;
+          t.endDate = getChronologicalDateBounds(leafTasks.map(c => c.endDate)).max;
+          t.actualStartDate = getChronologicalDateBounds(leafTasks.map(c => c.actualStartDate)).min;
           if (avg === 100) {
             t.status = 'Completed';
-            if (!t.actualEndDate) t.actualEndDate = new Date().toISOString().split('T')[0];
+            t.actualEndDate = getChronologicalDateBounds(leafTasks.map(c => c.actualEndDate)).max || t.actualEndDate || new Date().toISOString().split('T')[0];
           } else if (avg > 0) {
             t.status = 'In Progress';
+            t.actualEndDate = '';
           } else {
             t.status = 'Todo';
+            t.actualEndDate = '';
           }
         }
       }
     }
 
-    // Step C: Update Phases from Main tasks
+    // Step C: Update Phases from Main tasks & descendant leaf tasks (Level 2/3/4 -> Level 1)
     for (let i = 0; i < updated.length; i++) {
       const t = updated[i];
       if (resolveTaskLevel(t) === 'Phase' || t.isHeader) {
         const mainTasks = getMainTasksForPhase(updated, i);
+        const subs = getSubTasksForHeader(updated, i);
+        const leafTasks = getDescendantLeafTasks(updated, i);
+        const dateSource = leafTasks.length > 0 ? leafTasks : subs;
+
         let avg = 0;
         if (mainTasks.length > 0) {
-          const sum = mainTasks.reduce((s, mt) => s + (updated[mt.index]?.progress || 0), 0);
+          const sum = mainTasks.reduce((s, mt) => s + normalizeTaskProgress(updated[mt.index]), 0);
           avg = Math.round(sum / mainTasks.length);
-        } else {
-          const subs = getSubTasksForHeader(updated, i);
-          if (subs.length > 0) {
-            avg = Math.round(subs.reduce((s, sub) => s + (sub.progress || 0), 0) / subs.length);
-          }
+        } else if (subs.length > 0) {
+          avg = Math.round(subs.reduce((s, sub) => s + normalizeTaskProgress(sub), 0) / subs.length);
         }
         t.progress = avg;
-        if (avg === 100) {
+        t.startDate = getChronologicalDateBounds(dateSource.map(c => c.startDate)).min;
+        t.endDate = getChronologicalDateBounds(dateSource.map(c => c.endDate)).max;
+        t.actualStartDate = getChronologicalDateBounds(dateSource.map(c => c.actualStartDate)).min;
+        if (avg === 100 && dateSource.length > 0) {
           t.status = 'Completed';
-          if (!t.actualEndDate) t.actualEndDate = new Date().toISOString().split('T')[0];
+          t.actualEndDate = getChronologicalDateBounds(dateSource.map(c => c.actualEndDate)).max || t.actualEndDate || new Date().toISOString().split('T')[0];
         } else if (avg > 0) {
           t.status = 'In Progress';
+          t.actualEndDate = '';
         } else {
           t.status = 'Todo';
+          t.actualEndDate = '';
         }
       }
     }
@@ -3044,22 +3297,9 @@ export default function ProjectDetailPage() {
       const isHeader = lvl === 'Phase' || !!t.isHeader;
       const progressInfo = getResolvedTaskProgress(plan, idx);
 
-      let effectiveStart = normalizeDateInput(t.startDate);
-      let effectiveEnd = normalizeDateInput(t.endDate);
-
-      if (isHeader) {
-        const stats = getPhaseStats(plan, idx);
-        effectiveStart = normalizeDateInput(stats.startDate) || effectiveStart;
-        effectiveEnd = normalizeDateInput(stats.endDate) || effectiveEnd;
-      } else if (lvl === 'Main task') {
-        const stats = getMainTaskStats(plan, idx);
-        if (stats.hasSubs && stats.subs.length > 0) {
-          const subStarts = stats.subs.map(s => normalizeDateInput(s.startDate)).filter(Boolean).sort();
-          const subEnds = stats.subs.map(s => normalizeDateInput(s.endDate)).filter(Boolean).sort();
-          if (subStarts[0]) effectiveStart = subStarts[0];
-          if (subEnds[subEnds.length - 1]) effectiveEnd = subEnds[subEnds.length - 1];
-        }
-      }
+      const resolvedDates = getResolvedTaskDates(plan, idx);
+      let effectiveStart = resolvedDates.startDate;
+      let effectiveEnd = resolvedDates.endDate;
 
       // Fallbacks from project dates
       const projStart = normalizeDateInput(project.startDate);
@@ -3250,9 +3490,14 @@ export default function ProjectDetailPage() {
                 <User size={13} className="text-slate-400" />
                 <span>PM: <strong className="text-slate-700 font-bold">{project.manager || "Chưa phân công"}</strong></span>
               </span>
-              <span className="flex items-center gap-1">
+              <span className="flex items-center gap-1" title="Thời gian thực hiện kế hoạch (tự động lấy Min bắt đầu - Max kết thúc từ các công việc)">
                 <Calendar size={13} className="text-slate-400" />
-                <span>{formatDate(project.startDate)} - {formatDate(project.endDate)}</span>
+                <span>{(() => {
+                  const bounds = getPlanDateBounds(project.plan);
+                  const dStart = bounds.startDate || project.startDate;
+                  const dEnd = bounds.endDate || project.endDate;
+                  return `${formatDate(dStart) || "—"} - ${formatDate(dEnd) || "—"}`;
+                })()}</span>
               </span>
             </div>
           </div>
@@ -4809,16 +5054,22 @@ export default function ProjectDetailPage() {
                                 isLastFrozenCol("startDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                               }`}
                             >
-                              {isPhase ? (
-                                <span className="text-[10px] px-1.5 py-1 text-slate-500 italic">
-                                  {(() => { const s = getPhaseStats(tempPlan, idx); return formatDate(s.startDate) || 'Tự tasks'; })()}
-                                </span>
-                              ) : (
-                                <input type="date" value={task.startDate}
-                                  onChange={(e) => handleTempTaskChange(idx, "startDate", e.target.value)}
-                                  className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
-                                />
-                              )}
+                              {(() => {
+                                const d = getResolvedTaskDates(tempPlan, idx);
+                                return d.isAuto ? (
+                                  <span
+                                    className={`text-[11px] px-1.5 py-1 ${isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
+                                    title="Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"
+                                  >
+                                    {formatDate(d.startDate) || '—'}
+                                  </span>
+                                ) : (
+                                  <input type="date" value={d.startDate}
+                                    onChange={(e) => handleTempTaskChange(idx, "startDate", e.target.value)}
+                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                  />
+                                );
+                              })()}
                             </td>
 
                             {/* End Date */}
@@ -4835,16 +5086,22 @@ export default function ProjectDetailPage() {
                                 isLastFrozenCol("endDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                               }`}
                             >
-                              {isPhase ? (
-                                <span className="text-[10px] px-1.5 py-1 text-slate-500 italic">
-                                  {(() => { const s = getPhaseStats(tempPlan, idx); return formatDate(s.endDate) || 'Tự tasks'; })()}
-                                </span>
-                              ) : (
-                                <input type="date" value={task.endDate}
-                                  onChange={(e) => handleTempTaskChange(idx, "endDate", e.target.value)}
-                                  className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
-                                />
-                              )}
+                              {(() => {
+                                const d = getResolvedTaskDates(tempPlan, idx);
+                                return d.isAuto ? (
+                                  <span
+                                    className={`text-[11px] px-1.5 py-1 ${isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
+                                    title="Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"
+                                  >
+                                    {formatDate(d.endDate) || '—'}
+                                  </span>
+                                ) : (
+                                  <input type="date" value={d.endDate}
+                                    onChange={(e) => handleTempTaskChange(idx, "endDate", e.target.value)}
+                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                  />
+                                );
+                              })()}
                             </td>
 
                             {/* Actual Start Date */}
@@ -4861,14 +5118,22 @@ export default function ProjectDetailPage() {
                                 isLastFrozenCol("actualStartDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                               }`}
                             >
-                              {isPhase ? (
-                                <span className="text-[10px] px-1.5 text-slate-400">—</span>
-                              ) : (
-                                <input type="date" value={task.actualStartDate || ""}
-                                  onChange={(e) => handleTempTaskChange(idx, "actualStartDate", e.target.value)}
-                                  className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
-                                />
-                              )}
+                              {(() => {
+                                const d = getResolvedTaskDates(tempPlan, idx);
+                                return d.isAuto ? (
+                                  <span
+                                    className="text-[11px] px-1.5 text-slate-600 font-medium"
+                                    title="Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"
+                                  >
+                                    {formatDate(d.actualStartDate) || '—'}
+                                  </span>
+                                ) : (
+                                  <input type="date" value={d.actualStartDate}
+                                    onChange={(e) => handleTempTaskChange(idx, "actualStartDate", e.target.value)}
+                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                  />
+                                );
+                              })()}
                             </td>
 
                             {/* Actual End Date */}
@@ -4885,16 +5150,22 @@ export default function ProjectDetailPage() {
                                 isLastFrozenCol("actualEndDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                               }`}
                             >
-                              {isPhase ? (
-                                <span className="text-[10px] px-1.5 py-1 text-emerald-600 font-bold">
-                                  {(() => { const s = getPhaseStats(tempPlan, idx); return s.actualEndDate ? formatDate(s.actualEndDate) : '—'; })()}
-                                </span>
-                              ) : (
-                                <input type="date" value={task.actualEndDate || ""}
-                                  onChange={(e) => handleTempTaskChange(idx, "actualEndDate", e.target.value)}
-                                  className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
-                                />
-                              )}
+                              {(() => {
+                                const d = getResolvedTaskDates(tempPlan, idx);
+                                return d.isAuto ? (
+                                  <span
+                                    className="text-[11px] px-1.5 py-1 text-emerald-600 font-bold"
+                                    title="Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"
+                                  >
+                                    {d.actualEndDate ? formatDate(d.actualEndDate) : '—'}
+                                  </span>
+                                ) : (
+                                  <input type="date" value={d.actualEndDate}
+                                    onChange={(e) => handleTempTaskChange(idx, "actualEndDate", e.target.value)}
+                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                  />
+                                );
+                              })()}
                             </td>
 
                             {/* Assignee - multi select from staff */}
@@ -5285,105 +5556,133 @@ export default function ProjectDetailPage() {
                               )}
                             </td>
 
-                            {/* Start Date */}
-                            <td 
-                              style={{ 
-                                width: `${getColWidth("startDate")}px`, 
-                                minWidth: `${getColWidth("startDate")}px`, 
-                                maxWidth: `${getColWidth("startDate")}px`, 
-                                left: isColFrozen("startDate") ? `${getColLeftOffset("startDate")}px` : undefined 
-                              }}
-                              className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
-                                isColFrozen("startDate") ? `sticky z-10 ${stickyBg}` : ""
-                              } ${
-                                isLastFrozenCol("startDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
-                              }`}
-                            >
-                              {isPhase ? (
-                                <span className="text-[11px] font-semibold text-blue-900">
-                                  {(() => { const s = getPhaseStats(currentPlanTasks, idx); return formatDate(s.startDate) || '—'; })()}
-                                </span>
-                              ) : (
-                                <InlineDateCell
-                                  value={task.startDate}
-                                  onChange={(val) => handleInlineTaskFieldChange(idx, "startDate", val)}
-                                />
-                              )}
-                            </td>
+                            {/* Start Date, End Date, Actual Start Date, Actual End Date (auto min/max for parent tasks) */}
+                            {(() => {
+                              const resolvedDates = getResolvedTaskDates(currentPlanTasks, idx);
+                              return (
+                                <>
+                                  {/* Start Date */}
+                                  <td 
+                                    style={{ 
+                                      width: `${getColWidth("startDate")}px`, 
+                                      minWidth: `${getColWidth("startDate")}px`, 
+                                      maxWidth: `${getColWidth("startDate")}px`, 
+                                      left: isColFrozen("startDate") ? `${getColLeftOffset("startDate")}px` : undefined 
+                                    }}
+                                    className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
+                                      isColFrozen("startDate") ? `sticky z-10 ${stickyBg}` : ""
+                                    } ${
+                                      isLastFrozenCol("startDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                                    }`}
+                                  >
+                                    {resolvedDates.isAuto ? (
+                                      <span
+                                        className={`text-xs ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
+                                        title="Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"
+                                      >
+                                        {formatDate(resolvedDates.startDate) || '—'}
+                                      </span>
+                                    ) : (
+                                      <InlineDateCell
+                                        value={resolvedDates.startDate}
+                                        onChange={(val) => handleInlineTaskFieldChange(idx, "startDate", val)}
+                                      />
+                                    )}
+                                  </td>
 
-                            {/* End Date */}
-                            <td 
-                              style={{ 
-                                width: `${getColWidth("endDate")}px`, 
-                                minWidth: `${getColWidth("endDate")}px`, 
-                                maxWidth: `${getColWidth("endDate")}px`, 
-                                left: isColFrozen("endDate") ? `${getColLeftOffset("endDate")}px` : undefined 
-                              }}
-                              className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
-                                isColFrozen("endDate") ? `sticky z-10 ${stickyBg}` : ""
-                              } ${
-                                isLastFrozenCol("endDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
-                              }`}
-                            >
-                              {isPhase ? (
-                                <span className="text-[11px] font-semibold text-blue-900">
-                                  {(() => { const s = getPhaseStats(currentPlanTasks, idx); return formatDate(s.endDate) || '—'; })()}
-                                </span>
-                              ) : (
-                                <InlineDateCell
-                                  value={task.endDate}
-                                  onChange={(val) => handleInlineTaskFieldChange(idx, "endDate", val)}
-                                />
-                              )}
-                            </td>
+                                  {/* End Date */}
+                                  <td 
+                                    style={{ 
+                                      width: `${getColWidth("endDate")}px`, 
+                                      minWidth: `${getColWidth("endDate")}px`, 
+                                      maxWidth: `${getColWidth("endDate")}px`, 
+                                      left: isColFrozen("endDate") ? `${getColLeftOffset("endDate")}px` : undefined 
+                                    }}
+                                    className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
+                                      isColFrozen("endDate") ? `sticky z-10 ${stickyBg}` : ""
+                                    } ${
+                                      isLastFrozenCol("endDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                                    }`}
+                                  >
+                                    {resolvedDates.isAuto ? (
+                                      <span
+                                        className={`text-xs ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
+                                        title="Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"
+                                      >
+                                        {formatDate(resolvedDates.endDate) || '—'}
+                                      </span>
+                                    ) : (
+                                      <InlineDateCell
+                                        value={resolvedDates.endDate}
+                                        onChange={(val) => handleInlineTaskFieldChange(idx, "endDate", val)}
+                                      />
+                                    )}
+                                  </td>
 
-                            {/* Actual Start Date */}
-                            <td 
-                              style={{ 
-                                width: `${getColWidth("actualStartDate")}px`, 
-                                minWidth: `${getColWidth("actualStartDate")}px`, 
-                                maxWidth: `${getColWidth("actualStartDate")}px`, 
-                                left: isColFrozen("actualStartDate") ? `${getColLeftOffset("actualStartDate")}px` : undefined 
-                              }}
-                              className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
-                                isColFrozen("actualStartDate") ? `sticky z-10 ${stickyBg}` : ""
-                              } ${
-                                isLastFrozenCol("actualStartDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
-                              }`}
-                            >
-                              {isPhase ? (
-                                <span className="text-slate-400 text-xs">—</span>
-                              ) : (
-                                <InlineDateCell
-                                  value={task.actualStartDate}
-                                  onChange={(val) => handleInlineTaskFieldChange(idx, "actualStartDate", val)}
-                                />
-                              )}
-                            </td>
+                                  {/* Actual Start Date */}
+                                  <td 
+                                    style={{ 
+                                      width: `${getColWidth("actualStartDate")}px`, 
+                                      minWidth: `${getColWidth("actualStartDate")}px`, 
+                                      maxWidth: `${getColWidth("actualStartDate")}px`, 
+                                      left: isColFrozen("actualStartDate") ? `${getColLeftOffset("actualStartDate")}px` : undefined 
+                                    }}
+                                    className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
+                                      isColFrozen("actualStartDate") ? `sticky z-10 ${stickyBg}` : ""
+                                    } ${
+                                      isLastFrozenCol("actualStartDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                                    }`}
+                                  >
+                                    {resolvedDates.isAuto ? (
+                                      <span
+                                        className={resolvedDates.actualStartDate ? "text-slate-700 font-medium text-xs" : "text-slate-400 text-xs"}
+                                        title="Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"
+                                      >
+                                        {formatDate(resolvedDates.actualStartDate) || '—'}
+                                      </span>
+                                    ) : (
+                                      <InlineDateCell
+                                        value={resolvedDates.actualStartDate}
+                                        onChange={(val) => handleInlineTaskFieldChange(idx, "actualStartDate", val)}
+                                      />
+                                    )}
+                                  </td>
 
-                            {/* Actual End Date - phase: latest when ALL tasks done */}
-                            <td 
-                              style={{ 
-                                width: `${getColWidth("actualEndDate")}px`, 
-                                minWidth: `${getColWidth("actualEndDate")}px`, 
-                                maxWidth: `${getColWidth("actualEndDate")}px`, 
-                                left: isColFrozen("actualEndDate") ? `${getColLeftOffset("actualEndDate")}px` : undefined 
-                              }}
-                              className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
-                                isColFrozen("actualEndDate") ? `sticky z-10 ${stickyBg}` : ""
-                              } ${
-                                isLastFrozenCol("actualEndDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
-                              }`}
-                            >
-                              {isPhase ? (
-                                (() => { const s = getPhaseStats(currentPlanTasks, idx); return s.actualEndDate ? <span className="text-emerald-700 font-bold text-xs">{formatDate(s.actualEndDate)}</span> : <span className="text-slate-400 text-xs">—</span>; })()
-                              ) : (
-                                <InlineDateCell
-                                  value={task.actualEndDate}
-                                  onChange={(val) => handleInlineTaskFieldChange(idx, "actualEndDate", val)}
-                                />
-                              )}
-                            </td>
+                                  {/* Actual End Date - parent: latest when ALL descendant tasks done */}
+                                  <td 
+                                    style={{ 
+                                      width: `${getColWidth("actualEndDate")}px`, 
+                                      minWidth: `${getColWidth("actualEndDate")}px`, 
+                                      maxWidth: `${getColWidth("actualEndDate")}px`, 
+                                      left: isColFrozen("actualEndDate") ? `${getColLeftOffset("actualEndDate")}px` : undefined 
+                                    }}
+                                    className={`py-1 px-1.5 border-b border-r border-slate-200 text-slate-650 font-medium text-center whitespace-nowrap ${
+                                      isColFrozen("actualEndDate") ? `sticky z-10 ${stickyBg}` : ""
+                                    } ${
+                                      isLastFrozenCol("actualEndDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                                    }`}
+                                  >
+                                    {resolvedDates.isAuto ? (
+                                      resolvedDates.actualEndDate ? (
+                                        <span
+                                          className="text-emerald-700 font-bold text-xs"
+                                          title="Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"
+                                        >
+                                          {formatDate(resolvedDates.actualEndDate)}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400 text-xs">—</span>
+                                      )
+                                    ) : (
+                                      <InlineDateCell
+                                        value={resolvedDates.actualEndDate}
+                                        onChange={(val) => handleInlineTaskFieldChange(idx, "actualEndDate", val)}
+                                      />
+                                    )}
+                                  </td>
+                                </>
+                              );
+                            })()}
 
                             {/* Assignee - inline click-to-edit via StaffSearchSelect */}
                             <td 
@@ -5904,9 +6203,17 @@ export default function ProjectDetailPage() {
           };
 
           return (
-            <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden flex flex-col">
+            <div
+              className={`bg-white overflow-hidden flex flex-col ${
+                isChatFullscreen
+                  ? "fixed inset-0 z-50 h-screen w-screen rounded-none border-0"
+                  : isHeaderHidden
+                    ? "rounded-2xl border border-slate-200/70 shadow-sm h-[calc(100vh-76px)] min-h-[520px]"
+                    : "rounded-2xl border border-slate-200/70 shadow-sm h-[calc(100vh-204px)] min-h-[480px]"
+              }`}
+            >
               {/* Chat Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 bg-white">
+              <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 bg-white">
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
                     <MessageSquare size={18} />
@@ -5924,30 +6231,45 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
 
-                {/* Search Chat */}
-                <div className="relative w-full sm:w-64">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={chatSearch}
-                    onChange={(e) => setChatSearch(e.target.value)}
-                    placeholder="Tìm kiếm trao đổi..."
-                    className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
-                  />
-                  {chatSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setChatSearch("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
+                {/* Search Chat & Fullscreen Toggle */}
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={chatSearch}
+                      onChange={(e) => setChatSearch(e.target.value)}
+                      placeholder="Tìm kiếm trao đổi..."
+                      className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
+                    />
+                    {chatSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setChatSearch("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsChatFullscreen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer shrink-0 ${
+                      isChatFullscreen
+                        ? "bg-blue-600 text-white border-blue-600 hover:bg-blue-700"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-800"
+                    }`}
+                    title={isChatFullscreen ? "Thu gọn khung chat" : "Mở toàn màn hình"}
+                  >
+                    {isChatFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span className="hidden md:inline">{isChatFullscreen ? "Thu gọn" : "Toàn màn hình"}</span>
+                  </button>
                 </div>
               </div>
 
               {/* Chat Messages Area */}
-              <div className="flex-1 min-h-[380px] max-h-[520px] overflow-y-auto px-6 py-5 bg-slate-50/70 space-y-4">
+              <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 bg-slate-50/70 space-y-4">
                 {displayedMessages.length === 0 ? (
                   <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center text-slate-400">
                     <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200/70 flex items-center justify-center mb-3 shadow-2xs">
@@ -6034,7 +6356,7 @@ export default function ProjectDetailPage() {
               </div>
 
               {/* Chat Input Bar */}
-              <div className="p-4 bg-white border-t border-slate-200/80 space-y-2.5">
+              <div className="shrink-0 p-4 bg-white border-t border-slate-200/80 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1.5 text-slate-500">
@@ -6938,59 +7260,85 @@ export default function ProjectDetailPage() {
                 />
               </div>
 
-              {/* Planned Dates */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50/70 rounded-xl border border-slate-100">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Ngày bắt đầu (Kế hoạch)
-                  </label>
-                  <input
-                    type="date"
-                    value={taskDetailForm.startDate || ''}
-                    onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, startDate: e.target.value } : null)}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
+              {/* Planned & Actual Dates */}
+              {(() => {
+                const sourcePlan = isEditingPlan ? tempPlan : currentPlanTasks;
+                const modalDates = taskDetailModalTarget
+                  ? getResolvedTaskDates(sourcePlan, taskDetailModalTarget.index)
+                  : {
+                      startDate: normalizeDateInput(taskDetailForm.startDate),
+                      endDate: normalizeDateInput(taskDetailForm.endDate),
+                      actualStartDate: normalizeDateInput(taskDetailForm.actualStartDate),
+                      actualEndDate: normalizeDateInput(taskDetailForm.actualEndDate),
+                      isAuto: false,
+                    };
+                return (
+                  <>
+                    {/* Planned Dates */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50/70 rounded-xl border border-slate-100">
+                      {modalDates.isAuto && (
+                        <div className="sm:col-span-2 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-2.5 py-1.5">
+                          Thời gian bắt đầu (Min) và kết thúc (Max) của hạng mục này được tự động tổng hợp từ các công việc con.
+                        </div>
+                      )}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Ngày bắt đầu (Kế hoạch)
+                        </label>
+                        <input
+                          type="date"
+                          disabled={modalDates.isAuto}
+                          value={modalDates.isAuto ? modalDates.startDate : (normalizeDateInput(taskDetailForm.startDate) || '')}
+                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, startDate: e.target.value } : null)}
+                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Ngày kết thúc (Kế hoạch)
-                  </label>
-                  <input
-                    type="date"
-                    value={taskDetailForm.endDate || ''}
-                    onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, endDate: e.target.value } : null)}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Ngày kết thúc (Kế hoạch)
+                        </label>
+                        <input
+                          type="date"
+                          disabled={modalDates.isAuto}
+                          value={modalDates.isAuto ? modalDates.endDate : (normalizeDateInput(taskDetailForm.endDate) || '')}
+                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, endDate: e.target.value } : null)}
+                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
+                        />
+                      </div>
+                    </div>
 
-              {/* Actual Dates */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50/70 rounded-xl border border-slate-100">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Ngày bắt đầu thực tế
-                  </label>
-                  <input
-                    type="date"
-                    value={taskDetailForm.actualStartDate || ''}
-                    onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualStartDate: e.target.value } : null)}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
+                    {/* Actual Dates */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50/70 rounded-xl border border-slate-100">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Ngày bắt đầu thực tế
+                        </label>
+                        <input
+                          type="date"
+                          disabled={modalDates.isAuto}
+                          value={modalDates.isAuto ? modalDates.actualStartDate : (normalizeDateInput(taskDetailForm.actualStartDate) || '')}
+                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualStartDate: e.target.value } : null)}
+                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Ngày kết thúc thực tế
-                  </label>
-                  <input
-                    type="date"
-                    value={taskDetailForm.actualEndDate || ''}
-                    onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualEndDate: e.target.value } : null)}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Ngày kết thúc thực tế
+                        </label>
+                        <input
+                          type="date"
+                          disabled={modalDates.isAuto}
+                          value={modalDates.isAuto ? modalDates.actualEndDate : (normalizeDateInput(taskDetailForm.actualEndDate) || '')}
+                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualEndDate: e.target.value } : null)}
+                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
+                        />
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
 
               {/* Progress & Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

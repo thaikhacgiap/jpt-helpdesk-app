@@ -1160,6 +1160,8 @@ export function fromDbProject(r: any): Project {
     ? r.chatMessages
     : rawTimelineArr.filter((item: any) => Boolean(item?.isChat));
 
+  const planDateRange = computePlanDateRange(planTasks);
+
   return {
     id: r.id,
     code: r.code || "",
@@ -1173,8 +1175,8 @@ export function fromDbProject(r: any): Project {
     opportunityName: r.opportunity_name || undefined,
     projectType: (r.project_type as ProjectType) || 'professional',
     manager: r.manager || "",
-    startDate: r.start_date || "",
-    endDate: r.end_date || "",
+    startDate: planDateRange.startDate || r.start_date || "",
+    endDate: planDateRange.endDate || r.end_date || "",
     budget: Number(r.budget) || 0,
     status: r.status || "Chuẩn bị",
     stage: r.stage || (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && r.plan.stage) || undefined,
@@ -1296,12 +1298,73 @@ export function setStoredProjects(projects: Project[]) {
   localStorage.setItem('jpt_projects', JSON.stringify(projects));
 }
 
-// Recalculate project progress based on plan task completion
+// Helper to normalize date strings (YYYY-MM-DD, DD/MM/YYYY, ISO) into YYYY-MM-DD
+function normalizePlanDateIso(val?: string | null): string {
+  if (!val) return "";
+  const str = String(val).trim();
+  if (!str) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  const ymd = str.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
+  if (ymd) return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  return "";
+}
+
+function getPlanTaskDepth(task: ProjectTask): number {
+  if (task.level === 'phase' || task.isHeader) return 1;
+  if (task.level === 'child') return 4;
+  if (task.level === 'sub') return 3;
+  if (task.level === 'main') return 2;
+  if (task.taskIndex) {
+    const clean = String(task.taskIndex).trim();
+    const dots = (clean.match(/\./g) || []).length;
+    if (dots >= 3) return 4;
+    if (dots === 2) return 3;
+    if (dots === 1) return 2;
+    if (dots === 0 && (/^\d+$/.test(clean) || clean.toLowerCase().includes('phase'))) return 1;
+  }
+  return 2;
+}
+
+function computePlanDateRange(plan?: ProjectTask[]): { startDate: string; endDate: string } {
+  if (!Array.isArray(plan) || plan.length === 0) {
+    return { startDate: "", endDate: "" };
+  }
+  const depths = plan.map(getPlanTaskDepth);
+  const leafTasks = plan.filter((t, i) => {
+    const d = depths[i];
+    if (d === 1) return false; // Exclude Phase headers
+    const nextDepth = i + 1 < depths.length ? depths[i + 1] : 0;
+    return nextDepth <= d;
+  });
+  const dateSource = leafTasks.length > 0 ? leafTasks : plan;
+  const validStarts = dateSource
+    .map(t => normalizePlanDateIso(t.startDate))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  const validEnds = dateSource
+    .map(t => normalizePlanDateIso(t.endDate))
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  return {
+    startDate: validStarts.length > 0 ? validStarts[0] : "",
+    endDate: validEnds.length > 0 ? validEnds[validEnds.length - 1] : "",
+  };
+}
+
+// Recalculate project progress and date range (min start / max end of leaf tasks) based on plan
 function recalculateProgress(project: Project): Project {
   if (!project.plan || project.plan.length === 0) {
     project.progress = 0;
     return project;
   }
+
+  // Sync project startDate (min) & endDate (max) from leaf tasks (smallest tasks in plan)
+  const planRange = computePlanDateRange(project.plan);
+  if (planRange.startDate) project.startDate = planRange.startDate;
+  if (planRange.endDate) project.endDate = planRange.endDate;
+
   // If phases exist, overall project progress is average of Phases
   const phases = project.plan.filter(t => t.level === 'phase');
   if (phases.length > 0) {
