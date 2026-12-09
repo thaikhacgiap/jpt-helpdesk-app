@@ -952,6 +952,13 @@ export default function ProjectDetailPage() {
     };
   }, [projectId]);
 
+  // Auto-scroll Work Discussion chat to bottom when switching tab or receiving new messages
+  useEffect(() => {
+    if (activeTab === "timeline" && chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [activeTab, project?.chatMessages?.length]);
+
   // Refresh current project from cache and Supabase
   const refreshProjectData = () => {
     const loadedProj = getProjectById(projectId);
@@ -1487,12 +1494,6 @@ export default function ProjectDetailPage() {
   };
 
   // Work Discussion Chat Operations
-  useEffect(() => {
-    if (activeTab === "timeline" && chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [activeTab, project?.chatMessages?.length]);
-
   const handleSendChatMessage = async () => {
     if (!project || !chatInput.trim() || chatSending) return;
     setChatSending(true);
