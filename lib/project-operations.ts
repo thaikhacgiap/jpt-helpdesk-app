@@ -31,6 +31,17 @@ export interface ProjectMilestone {
   type: 'Milestone' | 'Meeting' | 'Review' | 'Release';
 }
 
+export interface ProjectChatMessage {
+  id: string;
+  sender: string;
+  senderEmail?: string;
+  senderRole?: string;
+  content: string;
+  timestamp: string;
+  taskRef?: string;
+  isChat?: true;
+}
+
 export interface ProjectDocument {
   id: string;
   name: string;
@@ -138,6 +149,7 @@ export interface Project {
   subPlans?: ProjectSubPlan[];
   plan: ProjectTask[];
   timeline: ProjectMilestone[];
+  chatMessages?: ProjectChatMessage[];
   documents: ProjectDocument[];
   diary: ProjectDiaryEntry[];
   sow?: ProjectSowItem[];
@@ -1142,6 +1154,12 @@ export function fromDbProject(r: any): Project {
     planTasks = r.plan.tasks;
   }
 
+  const rawTimelineArr = Array.isArray(r.timeline) ? r.timeline : [];
+  const legacyMilestones: ProjectMilestone[] = rawTimelineArr.filter((item: any) => !item?.isChat);
+  const extractedChats: ProjectChatMessage[] = Array.isArray(r.chatMessages)
+    ? r.chatMessages
+    : rawTimelineArr.filter((item: any) => Boolean(item?.isChat));
+
   return {
     id: r.id,
     code: r.code || "",
@@ -1165,7 +1183,8 @@ export function fromDbProject(r: any): Project {
     mainPlanName,
     subPlans,
     plan: planTasks,
-    timeline: Array.isArray(r.timeline) ? r.timeline : [],
+    timeline: legacyMilestones,
+    chatMessages: extractedChats,
     documents: Array.isArray(r.documents) ? r.documents : [],
     diary: Array.isArray(r.diary) ? r.diary : [],
     sow: Array.isArray(r.sow) ? r.sow : [],
@@ -1214,7 +1233,13 @@ export function toDbProject(p: Partial<Project>): any {
     }
   }
 
-  if (p.timeline !== undefined) dbObj.timeline = p.timeline;
+  if (p.timeline !== undefined || p.chatMessages !== undefined) {
+    const baseMilestones = Array.isArray(p.timeline) ? p.timeline.filter((item: any) => !item?.isChat) : [];
+    const chatEntries = Array.isArray(p.chatMessages)
+      ? p.chatMessages.map((m) => ({ ...m, isChat: true as const }))
+      : [];
+    dbObj.timeline = [...baseMilestones, ...chatEntries];
+  }
   if (p.documents !== undefined) dbObj.documents = p.documents;
   if (p.diary !== undefined) dbObj.diary = p.diary;
   if (p.sow !== undefined) dbObj.sow = p.sow;
@@ -1788,6 +1813,50 @@ export async function deleteDocumentAsync(
   setStoredProjects(projects);
 
   await saveProjectToSupabase(projects[pIndex]);
+  return true;
+}
+
+// Work Discussion Chat Operations (stored inside timeline JSONB for zero-migration Supabase & Realtime sync)
+export async function addProjectChatMessageAsync(
+  projectId: string,
+  msg: Omit<ProjectChatMessage, 'id' | 'timestamp' | 'isChat'>
+): Promise<ProjectChatMessage | undefined> {
+  const projects = getStoredProjects();
+  const index = projects.findIndex(p => p.id === projectId);
+  if (index === -1) return undefined;
+
+  const newMsg: ProjectChatMessage = {
+    ...msg,
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    isChat: true
+  };
+
+  projects[index].chatMessages = Array.isArray(projects[index].chatMessages)
+    ? [...projects[index].chatMessages!, newMsg]
+    : [newMsg];
+  setStoredProjects(projects);
+
+  await saveProjectToSupabase(projects[index]);
+  return newMsg;
+}
+
+export async function deleteProjectChatMessageAsync(
+  projectId: string,
+  messageId: string
+): Promise<boolean> {
+  const projects = getStoredProjects();
+  const index = projects.findIndex(p => p.id === projectId);
+  if (index === -1) return false;
+
+  const list = Array.isArray(projects[index].chatMessages) ? projects[index].chatMessages! : [];
+  const filtered = list.filter(m => m.id !== messageId);
+  if (filtered.length === list.length) return false;
+
+  projects[index].chatMessages = filtered;
+  setStoredProjects(projects);
+
+  await saveProjectToSupabase(projects[index]);
   return true;
 }
 

@@ -19,6 +19,8 @@ import {
   addDocumentAsync,
   updateDocumentAsync,
   deleteDocumentAsync,
+  addProjectChatMessageAsync,
+  deleteProjectChatMessageAsync,
   addDiaryEntry,
   addDiaryEntryAsync,
   updateProjectPlan,
@@ -37,6 +39,7 @@ import {
   ProjectTask,
   TaskLevel,
   ProjectMilestone,
+  ProjectChatMessage,
   ProjectDocument,
   ProjectDiaryEntry,
   ProjectSowItem,
@@ -52,6 +55,7 @@ import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contra
 import { fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
 import { uploadFileToStorage, deleteFileFromStorage, formatFileSize } from "@/lib/storage-service";
 import { getCurrentUser } from "@/lib/auth-operations";
+import { createRequest } from "@/lib/request-operations";
 import {
   ArrowLeft,
   Calendar,
@@ -95,7 +99,10 @@ import {
   RefreshCw,
   FolderOpen,
   ExternalLink,
-  Check
+  Check,
+  Send,
+  Search,
+  ClipboardList
 } from "lucide-react";
 
 const TABLE_COLUMNS = [
@@ -110,7 +117,7 @@ const TABLE_COLUMNS = [
   { key: "progress", label: "% Hoàn thành", width: 96 },
   { key: "status", label: "Trạng thái", width: 128 },
   { key: "notes", label: "Ghi chú", width: 160 },
-  { key: "actions", label: "Thao tác", width: 80 },
+  { key: "actions", label: "Thao tác", width: 168 },
 ] as const;
 
 type ColumnKey = typeof TABLE_COLUMNS[number]["key"];
@@ -127,7 +134,7 @@ const DEFAULT_COLUMN_WIDTHS: Record<ColumnKey, number> = {
   progress: 96,
   status: 128,
   notes: 160,
-  actions: 80,
+  actions: 168,
 };
 
 const MIN_COLUMN_WIDTHS: Record<ColumnKey, number> = {
@@ -488,7 +495,9 @@ export default function ProjectDetailPage() {
   });
 
   const getColWidth = (key: ColumnKey): number => {
-    return colWidths[key] ?? DEFAULT_COLUMN_WIDTHS[key] ?? 100;
+    const w = colWidths[key] ?? DEFAULT_COLUMN_WIDTHS[key] ?? 100;
+    if (key === "actions") return Math.max(w, 164);
+    return w;
   };
 
   const getColIndex = (key: ColumnKey) => TABLE_COLUMNS.findIndex(c => c.key === key);
@@ -875,6 +884,29 @@ export default function ProjectDetailPage() {
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceDocInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetDocRef = useRef<ProjectDocument | null>(null);
+
+  // Work Discussion Chat State (Tab "Trao đổi công việc")
+  const [chatInput, setChatInput] = useState("");
+  const [chatTaskRef, setChatTaskRef] = useState("");
+  const [chatSearch, setChatSearch] = useState("");
+  const [chatSending, setChatSending] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Create Task Request Modal State (from Plan row action button)
+  const [taskRequestModalOpen, setTaskRequestModalOpen] = useState(false);
+  const [taskRequestSourceTask, setTaskRequestSourceTask] = useState<ProjectTask | null>(null);
+  const [taskRequestSubmitting, setTaskRequestSubmitting] = useState(false);
+  const [taskRequestError, setTaskRequestError] = useState("");
+  const [taskRequestToast, setTaskRequestToast] = useState<{ code: string; title: string } | null>(null);
+  const [taskRequestForm, setTaskRequestForm] = useState({
+    title: "",
+    description: "",
+    startTime: "",
+    deadlineTime: "",
+    requester: "",
+    assignee: "",
+    follower: ""
+  });
 
   // Add Diary Form State
   const [diaryForm, setDiaryForm] = useState({
@@ -1452,6 +1484,149 @@ export default function ProjectDetailPage() {
     setEditingPurposeDocId(null);
     setEditingPurposeValue("");
     refreshProjectData();
+  };
+
+  // Work Discussion Chat Operations
+  useEffect(() => {
+    if (activeTab === "timeline" && chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [activeTab, project?.chatMessages?.length]);
+
+  const handleSendChatMessage = async () => {
+    if (!project || !chatInput.trim() || chatSending) return;
+    setChatSending(true);
+    try {
+      const currentUser = getCurrentUser();
+      const senderName = currentUser?.name || currentUser?.email || project.manager || "Thành viên";
+      await addProjectChatMessageAsync(project.id, {
+        sender: senderName,
+        senderEmail: currentUser?.email,
+        senderRole: currentUser?.roleLabel || currentUser?.role,
+        content: chatInput.trim(),
+        taskRef: chatTaskRef || undefined
+      });
+      setChatInput("");
+      setChatTaskRef("");
+      refreshProjectData();
+    } catch (err) {
+      console.error("Error sending chat message:", err);
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const handleDeleteChatMessage = async (msgId: string) => {
+    if (!project) return;
+    if (!window.confirm("Bạn có chắc chắn muốn xóa tin nhắn này?")) return;
+    await deleteProjectChatMessageAsync(project.id, msgId);
+    refreshProjectData();
+  };
+
+  // Create Task Request (TR-) directly from a Plan row
+  const toLocalDateTimeInput = (dateStr?: string): string => {
+    if (!dateStr) {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+      return `${dateStr.trim()}T09:00`;
+    }
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const handleOpenTaskRequestModal = (task: ProjectTask) => {
+    if (!project) return;
+    const currentUser = getCurrentUser();
+    const requesterName = currentUser?.name || project.manager || "";
+    const idxLabel = task.taskIndex ? `[${task.taskIndex}] ` : "";
+    const planLabel = activePlanId === "main"
+      ? (project.mainPlanName || "M-Plan")
+      : (project.subPlans?.find((sp) => sp.id === activePlanId)?.name || "Sub-Plan");
+
+    const descLines = [
+      `Dự án: ${project.code ? `[${project.code}] ` : ""}${project.name}`,
+      project.customer ? `Khách hàng: ${project.customer}` : "",
+      `Kế hoạch: ${planLabel}`,
+      `Hạng mục công việc: ${idxLabel}${task.title || ""}`,
+      task.notes ? `Ghi chú: ${task.notes}` : ""
+    ].filter(Boolean);
+
+    setTaskRequestSourceTask(task);
+    setTaskRequestError("");
+    setTaskRequestForm({
+      title: task.title ? `${idxLabel}${task.title}` : `Yêu cầu công việc - ${project.code || project.name}`,
+      description: descLines.join("\n"),
+      startTime: toLocalDateTimeInput(task.startDate),
+      deadlineTime: task.endDate ? toLocalDateTimeInput(task.endDate).replace("T09:00", "T17:30") : "",
+      requester: requesterName,
+      assignee: task.assignee || "",
+      follower: project.manager && project.manager !== task.assignee ? project.manager : ""
+    });
+    setTaskRequestModalOpen(true);
+  };
+
+  const handleSubmitTaskRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project) return;
+    if (!taskRequestForm.title.trim()) {
+      setTaskRequestError("Vui lòng nhập tiêu đề yêu cầu công việc.");
+      return;
+    }
+
+    setTaskRequestSubmitting(true);
+    setTaskRequestError("");
+    try {
+      const startIso = taskRequestForm.startTime
+        ? new Date(taskRequestForm.startTime).toISOString()
+        : new Date().toISOString();
+      const deadlineIso = taskRequestForm.deadlineTime
+        ? new Date(taskRequestForm.deadlineTime).toISOString()
+        : undefined;
+
+      const created = await createRequest({
+        title: taskRequestForm.title.trim(),
+        type: "Yêu cầu công việc",
+        taskCategory: "Mã dự án",
+        taskRefCode: project.code || project.id,
+        taskRefTitle: project.name,
+        description: taskRequestForm.description.trim(),
+        requester: taskRequestForm.requester.trim() || project.manager || "Hệ thống",
+        assignee: taskRequestForm.assignee.trim(),
+        follower: taskRequestForm.follower.trim(),
+        startTime: startIso,
+        requestTime: new Date().toISOString(),
+        deadlineTime: deadlineIso,
+        status: "New",
+        customerId: project.customerId,
+        customerName: project.customer,
+        projectId: project.id,
+        projectName: project.name
+      });
+
+      const currentUser = getCurrentUser();
+      await addDiaryEntryAsync(project.id, {
+        author: currentUser?.name || taskRequestForm.requester || project.manager || "Hệ thống",
+        content: `Đã tạo Yêu cầu công việc (${created.code}): "${created.title}"${created.assignee ? ` — Giao cho: ${created.assignee}` : ""}`,
+        category: "Update"
+      });
+
+      setTaskRequestModalOpen(false);
+      setTaskRequestSourceTask(null);
+      setTaskRequestToast({ code: created.code, title: created.title });
+      setTimeout(() => {
+        setTaskRequestToast((prev) => (prev?.code === created.code ? null : prev));
+      }, 8000);
+      refreshProjectData();
+    } catch (err: any) {
+      setTaskRequestError(err?.message || "Không thể tạo yêu cầu công việc.");
+    } finally {
+      setTaskRequestSubmitting(false);
+    }
   };
 
   // Diary Operations
@@ -3207,10 +3382,10 @@ export default function ProjectDetailPage() {
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <Flag size={14} />
-            <span>Mốc thời gian (Timeline)</span>
+            <MessageSquare size={14} />
+            <span>Trao đổi công việc</span>
             <span className="bg-slate-100 text-slate-650 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-              {project.timeline.length}
+              {(project.chatMessages || []).length}
             </span>
           </button>
 
@@ -5371,7 +5546,7 @@ export default function ProjectDetailPage() {
                               />
                             </td>
 
-                            {/* Action column (Xóa button) */}
+                            {/* Action column (Tạo yêu cầu & Xóa buttons) */}
                             <td 
                               style={{ 
                                 width: `${getColWidth("actions")}px`, 
@@ -5385,11 +5560,20 @@ export default function ProjectDetailPage() {
                                 isLastFrozenCol("actions") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                               }`}
                             >
-                              <div className="flex items-center justify-center">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTaskRequestModal(task)}
+                                  className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 px-1.5 py-1 hover:bg-blue-50 rounded transition cursor-pointer"
+                                  title="Tạo yêu cầu công việc (Task Request) từ hạng mục này"
+                                >
+                                  <PlusCircle size={12} />
+                                  <span>Tạo yêu cầu</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeletePlanTask(task, idx)}
-                                  className="flex items-center gap-1 text-[11px] font-semibold text-red-500 hover:text-red-700 p-1 hover:bg-red-50 rounded transition cursor-pointer"
+                                  className="flex items-center gap-1 text-[11px] font-semibold text-red-500 hover:text-red-700 px-1.5 py-1 hover:bg-red-50 rounded transition cursor-pointer"
                                   title={isPhase ? "Xóa giai đoạn (Phase) này" : "Xóa công việc này"}
                                 >
                                   <Trash2 size={12} />
@@ -5695,173 +5879,227 @@ export default function ProjectDetailPage() {
           </div>
         )}
 
-        {/* TAB 3: TIMELINE */}
-        {activeTab === "timeline" && (
-          <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6">
-            {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-6">
-              <div>
-                <h3 className="font-bold text-slate-800 text-base">Cột mốc Lịch trình dự án</h3>
-                <p className="text-xs text-slate-500">Các cột mốc kiểm soát chất lượng bàn giao.</p>
-              </div>
+        {/* TAB 3: TRAO ĐỔI CÔNG VIỆC (CHAT) */}
+        {activeTab === "timeline" && (() => {
+          const currentUser = getCurrentUser();
+          const currentEmail = (currentUser?.email || "").toLowerCase().trim();
+          const currentName = currentUser?.name || currentUser?.email || project.manager || "Thành viên";
+          const allMessages: ProjectChatMessage[] = project.chatMessages || [];
+          const q = chatSearch.toLowerCase().trim();
+          const displayedMessages = q
+            ? allMessages.filter(
+                (m) =>
+                  (m.content || "").toLowerCase().includes(q) ||
+                  (m.sender || "").toLowerCase().includes(q) ||
+                  (m.taskRef || "").toLowerCase().includes(q)
+              )
+            : allMessages;
 
-              <button
-                onClick={() => setIsMilestoneFormOpen(!isMilestoneFormOpen)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer"
-              >
-                <Plus size={13} />
-                <span>Thêm cột mốc</span>
-              </button>
-            </div>
+          const formatChatTime = (iso: string) => {
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return "";
+            const pad = (n: number) => String(n).padStart(2, "0");
+            return `${pad(d.getHours())}:${pad(d.getMinutes())} • ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+          };
 
-            {/* Add Milestone Inline Form */}
-            {isMilestoneFormOpen && (
-              <form onSubmit={handleMilestoneSubmit} className="bg-slate-50 p-4 rounded-xl border border-slate-200 mb-6 space-y-4">
-                <h4 className="font-bold text-slate-800 text-xs">Thêm mốc quan trọng mới</h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Tên mốc/Tiêu đề *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Nhập tiêu đề mốc..."
-                      value={milestoneForm.title}
-                      onChange={(e) => setMilestoneForm(prev => ({ ...prev, title: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                    />
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden flex flex-col">
+              {/* Chat Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 bg-white">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+                    <MessageSquare size={18} />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Loại sự kiện</label>
-                    <select
-                      value={milestoneForm.type}
-                      onChange={(e) => setMilestoneForm(prev => ({ ...prev, type: e.target.value as ProjectMilestone["type"] }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                    >
-                      <option value="Milestone">Mốc hoàn thành (Milestone)</option>
-                      <option value="Meeting">Hội họp (Meeting)</option>
-                      <option value="Review">Đánh giá nghiệm thu (Review)</option>
-                      <option value="Release">Bàn giao bản vẽ/Source (Release)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Ngày lập lịch *</label>
-                    <input
-                      type="date"
-                      required
-                      value={milestoneForm.plannedDate}
-                      onChange={(e) => setMilestoneForm(prev => ({ ...prev, plannedDate: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                    />
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-bold text-slate-800 text-base">Trao đổi công việc</h3>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200/70">
+                        {allMessages.length} tin nhắn
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Kênh thảo luận trực tiếp giữa PM và đội ngũ triển khai cho dự án {project.code || project.name}.
+                    </p>
                   </div>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">Mô tả chi tiết</label>
+
+                {/* Search Chat */}
+                <div className="relative w-full sm:w-64">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Mô tả nội dung mốc bàn giao này..."
-                    value={milestoneForm.description}
-                    onChange={(e) => setMilestoneForm(prev => ({ ...prev, description: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+                    value={chatSearch}
+                    onChange={(e) => setChatSearch(e.target.value)}
+                    placeholder="Tìm kiếm trao đổi..."
+                    className="w-full pl-8 pr-7 py-1.5 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
                   />
+                  {chatSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setChatSearch("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsMilestoneFormOpen(false)}
-                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-slate-600 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Lưu lại
-                  </button>
-                </div>
-              </form>
-            )}
+              </div>
 
-            {/* Vertical Timeline Feed */}
-            {project.timeline.length === 0 ? (
-              <p className="text-slate-400 text-xs italic text-center py-6">Chưa thiết lập cột mốc nào.</p>
-            ) : (
-              <div className="relative border-l border-slate-200 ml-4 pl-8 space-y-6 py-2">
-                {project.timeline.map((item) => {
-                  const isReached = item.status === "Reached";
-                  const isOverdue = item.status === "Overdue" || (!isReached && new Date(item.plannedDate) < new Date());
-                  
-                  return (
-                    <div key={item.id} className="relative group">
-                      {/* Timeline dot */}
-                      <span className={`absolute -left-12 top-0.5 w-8 h-8 rounded-full border-2 flex items-center justify-center bg-white shadow-sm z-10 transition-transform group-hover:scale-110 ${
-                        isReached 
-                          ? 'border-emerald-500 text-emerald-500' 
-                          : isOverdue 
-                          ? 'border-rose-500 text-rose-500 animate-pulse'
-                          : 'border-slate-300 text-slate-400'
-                      }`}>
-                        {isReached ? <CheckCircle2 size={16} /> : isOverdue ? <AlertCircle size={16} /> : <Clock size={16} />}
-                      </span>
+              {/* Chat Messages Area */}
+              <div className="flex-1 min-h-[380px] max-h-[520px] overflow-y-auto px-6 py-5 bg-slate-50/70 space-y-4">
+                {displayedMessages.length === 0 ? (
+                  <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center text-slate-400">
+                    <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200/70 flex items-center justify-center mb-3 shadow-2xs">
+                      <MessageCircle size={22} className="text-slate-300" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-500">
+                      {allMessages.length === 0
+                        ? "Chưa có nội dung trao đổi nào trong dự án này"
+                        : "Không tìm thấy tin nhắn phù hợp"}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Nhập nội dung phía dưới và nhấn Enter để bắt đầu trao đổi cùng nhóm dự án.
+                    </p>
+                  </div>
+                ) : (
+                  displayedMessages.map((msg) => {
+                    const isMine =
+                      (currentEmail && msg.senderEmail && msg.senderEmail.toLowerCase().trim() === currentEmail) ||
+                      (!msg.senderEmail && msg.sender === currentName);
+                    const initial = (msg.sender || "U").trim().charAt(0).toUpperCase();
 
-                      {/* Timeline Content */}
-                      <div className="bg-slate-50 hover:bg-slate-100/60 border border-slate-200/60 p-4 rounded-xl transition shadow-sm max-w-xl">
-                        <div className="flex items-center justify-between gap-4 mb-1.5 flex-wrap">
-                          <h4 className="font-bold text-slate-800 text-xs flex items-center gap-2">
-                            <span>{item.title}</span>
-                            <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-wider ${
-                              item.type === 'Release' 
-                                ? 'bg-purple-100 text-purple-700' 
-                                : item.type === 'Meeting'
-                                ? 'bg-orange-100 text-orange-700'
-                                : item.type === 'Review'
-                                ? 'bg-blue-100 text-blue-700'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}>
-                              {item.type}
-                            </span>
-                          </h4>
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex items-end gap-2.5 group ${isMine ? "justify-end" : "justify-start"}`}
+                      >
+                        {!isMine && (
+                          <div className="w-8 h-8 rounded-full bg-white border border-slate-200 flex items-center justify-center text-xs font-bold text-blue-700 shrink-0 shadow-2xs">
+                            {initial}
+                          </div>
+                        )}
 
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                            isReached 
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/50' 
-                              : isOverdue 
-                              ? 'bg-rose-50 text-rose-700 border-rose-200/50'
-                              : 'bg-slate-100 text-slate-700 border-slate-200'
-                          }`}>
-                            {isReached ? 'Đạt' : isOverdue ? 'Quá hạn' : 'Đang chờ'}
-                          </span>
-                        </div>
-
-                        <p className="text-[11px] text-slate-500 line-clamp-2 leading-relaxed mb-3">
-                          {item.description || "Không có mô tả chi tiết."}
-                        </p>
-
-                        <div className="flex items-center justify-between border-t border-slate-200/50 pt-2.5 text-[10px] text-slate-400">
-                          <div className="flex items-center gap-3">
-                            <span>Dự kiến: <strong className="text-slate-500 font-semibold">{formatDate(item.plannedDate)}</strong></span>
-                            {item.actualDate && (
-                              <span className="text-emerald-600">Đạt ngày: <strong>{formatDate(item.actualDate)}</strong></span>
+                        <div className={`max-w-[78%] sm:max-w-[68%] flex flex-col ${isMine ? "items-end" : "items-start"}`}>
+                          <div className={`flex items-center gap-2 mb-1 px-1 text-[11px] ${isMine ? "flex-row-reverse" : ""}`}>
+                            <span className="font-bold text-slate-700">{msg.sender}</span>
+                            {msg.senderRole && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600 text-[10px] font-semibold">
+                                {msg.senderRole}
+                              </span>
                             )}
+                            <span className="text-[10px] text-slate-400">{formatChatTime(msg.timestamp)}</span>
                           </div>
 
-                          {!isReached && (
-                            <button
-                              onClick={() => handleReachMilestone(item.id, item.title)}
-                              className="px-2 py-1 bg-white hover:bg-emerald-50 text-emerald-600 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 rounded font-bold transition cursor-pointer"
+                          <div className="flex items-center gap-1.5">
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteChatMessage(msg.id)}
+                                className="opacity-0 group-hover:opacity-100 p-1 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                                title="Xóa tin nhắn"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+
+                            <div
+                              className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap break-words shadow-2xs ${
+                                isMine
+                                  ? "bg-blue-600 text-white rounded-br-sm"
+                                  : "bg-white text-slate-800 border border-slate-200/80 rounded-bl-sm"
+                              }`}
                             >
-                              Xác nhận đạt mốc
-                            </button>
-                          )}
+                              {msg.taskRef && (
+                                <div
+                                  className={`mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                    isMine
+                                      ? "bg-blue-500/70 text-blue-50 border border-blue-400/50"
+                                      : "bg-indigo-50 text-indigo-700 border border-indigo-200/60"
+                                  }`}
+                                >
+                                  <Tag size={10} />
+                                  <span>{msg.taskRef}</span>
+                                </div>
+                              )}
+                              <div>{msg.content}</div>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
+                <div ref={chatEndRef} />
               </div>
-            )}
-          </div>
-        )}
+
+              {/* Chat Input Bar */}
+              <div className="p-4 bg-white border-t border-slate-200/80 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 text-slate-500">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span>Tài khoản đang trao đổi:</span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold border border-slate-200/70">
+                        {currentName}
+                      </span>
+                    </span>
+
+                    {currentPlanTasks.length > 0 && (
+                      <select
+                        value={chatTaskRef}
+                        onChange={(e) => setChatTaskRef(e.target.value)}
+                        className="max-w-[260px] px-2.5 py-1 text-[11px] border border-slate-200 rounded-lg bg-slate-50 text-slate-700 focus:outline-none focus:border-blue-400 cursor-pointer"
+                        title="Gắn thẻ công việc đang trao đổi (tùy chọn)"
+                      >
+                        <option value="">— Gắn thẻ công việc (tùy chọn) —</option>
+                        {currentPlanTasks
+                          .filter((t) => t.title)
+                          .slice(0, 100)
+                          .map((t) => {
+                            const label = `${t.taskIndex ? `[${t.taskIndex}] ` : ""}${t.title}`;
+                            return (
+                              <option key={t.id} value={label}>
+                                {label.slice(0, 60)}
+                              </option>
+                            );
+                          })}
+                      </select>
+                    )}
+                  </div>
+
+                  <span className="text-[10px] text-slate-400 hidden sm:inline">
+                    Nhấn <b>Enter</b> để gửi nhanh, <b>Shift + Enter</b> để xuống dòng
+                  </span>
+                </div>
+
+                <div className="flex items-end gap-2.5">
+                  <textarea
+                    rows={2}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendChatMessage();
+                      }
+                    }}
+                    placeholder="Nhập nội dung trao đổi công việc..."
+                    className="flex-1 px-3.5 py-2.5 text-xs border border-slate-200 rounded-xl bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 resize-none transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendChatMessage}
+                    disabled={chatSending || !chatInput.trim()}
+                    className="h-[58px] px-5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-45 shadow-xs shrink-0"
+                  >
+                    {chatSending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                    <span>Gửi</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* TAB 4: DOCUMENT */}
         {activeTab === "document" && (() => {
@@ -7040,6 +7278,211 @@ export default function ProjectDetailPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal: Tạo Yêu Cầu Công Việc (Task Request) từ dòng Plan */}
+      {taskRequestModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/70">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600">
+                  <ClipboardList size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-800">Tạo Yêu Cầu Công Việc (Task Request)</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Tự động tạo phiếu <span className="font-mono font-bold text-purple-600">TR-...</span> liên kết với dự án{" "}
+                    <span className="font-semibold text-slate-700">{project.code || project.name}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTaskRequestModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <form onSubmit={handleSubmitTaskRequest} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+              {taskRequestError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{taskRequestError}</span>
+                </div>
+              )}
+
+              {/* Project & Source Task Info Badge */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-blue-50/60 border border-blue-100 text-xs">
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Loại công việc</span>
+                  <span className="font-bold text-blue-700">Mã dự án • {project.code || "Dự án"}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Hạng mục nguồn</span>
+                  <span className="font-semibold text-slate-700 truncate block" title={taskRequestSourceTask?.title || ""}>
+                    {taskRequestSourceTask?.taskIndex ? `[${taskRequestSourceTask.taskIndex}] ` : ""}
+                    {taskRequestSourceTask?.title || "Công việc dự án"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Title */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                  Tiêu đề yêu cầu (Task Request) <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={taskRequestForm.title}
+                  onChange={(e) => setTaskRequestForm((prev) => ({ ...prev, title: e.target.value }))}
+                  placeholder="Nhập tiêu đề yêu cầu công việc..."
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+
+              {/* Dates */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Thời gian bắt đầu
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={taskRequestForm.startTime}
+                    onChange={(e) => setTaskRequestForm((prev) => ({ ...prev, startTime: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Thời gian yêu cầu hoàn thành
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={taskRequestForm.deadlineTime}
+                    onChange={(e) => setTaskRequestForm((prev) => ({ ...prev, deadlineTime: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              {/* People */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Người yêu cầu
+                  </label>
+                  <StaffSearchSelect
+                    value={taskRequestForm.requester}
+                    onChange={(val) => setTaskRequestForm((prev) => ({ ...prev, requester: typeof val === "string" ? val : val.join(", ") }))}
+                    staffList={staffList}
+                    placeholder="-- Chọn người yêu cầu --"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Người tiếp nhận / Được giao
+                  </label>
+                  <StaffSearchSelect
+                    value={taskRequestForm.assignee}
+                    onChange={(val) => setTaskRequestForm((prev) => ({ ...prev, assignee: typeof val === "string" ? val : val.join(", ") }))}
+                    staffList={staffList}
+                    placeholder="-- Chọn người thực hiện --"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                  Người theo dõi (chọn nhiều)
+                </label>
+                <StaffSearchSelect
+                  mode="multiple"
+                  outputFormat="string"
+                  value={taskRequestForm.follower}
+                  onChange={(val) => setTaskRequestForm((prev) => ({ ...prev, follower: typeof val === "string" ? val : (Array.isArray(val) ? val.join(", ") : "") }))}
+                  staffList={staffList}
+                  placeholder="-- Chọn người theo dõi --"
+                />
+              </div>
+
+              {/* Description */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                  Mô tả yêu cầu
+                </label>
+                <textarea
+                  rows={4}
+                  value={taskRequestForm.description}
+                  onChange={(e) => setTaskRequestForm((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="Mô tả cụ thể nội dung công việc, mục tiêu cần hỗ trợ..."
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 resize-y"
+                />
+              </div>
+
+              {/* Footer */}
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={taskRequestSubmitting}
+                  onClick={() => setTaskRequestModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={taskRequestSubmitting || !taskRequestForm.title.trim()}
+                  className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition disabled:opacity-50 shadow-sm shadow-blue-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {taskRequestSubmitting ? (
+                    <>
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>Đang tạo...</span>
+                    </>
+                  ) : (
+                    <>
+                      <PlusCircle size={13} />
+                      <span>Tạo Yêu Cầu</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Success Toast after creating Task Request */}
+      {taskRequestToast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl border border-slate-700 flex items-center gap-3 max-w-md">
+          <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+          <div className="text-xs min-w-0">
+            <div className="font-bold">
+              Đã tạo Task Request <span className="text-emerald-300 font-mono">{taskRequestToast.code}</span>
+            </div>
+            <div className="text-slate-300 truncate">{taskRequestToast.title}</div>
+          </div>
+          <Link
+            href="/requests"
+            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold whitespace-nowrap transition"
+          >
+            Xem Task
+          </Link>
+          <button
+            type="button"
+            onClick={() => setTaskRequestToast(null)}
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
     </MainLayout>
