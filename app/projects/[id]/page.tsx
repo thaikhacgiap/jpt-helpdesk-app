@@ -9,6 +9,7 @@ import {
   getProjectById,
   fetchProjectById,
   updateProject,
+  updateProjectAsync,
   deleteProject,
   addTask,
   updateTask,
@@ -757,13 +758,13 @@ export default function ProjectDetailPage() {
     }
   };
 
-  const handleSaveDesc = () => {
+  const handleSaveDesc = async () => {
     if (!project) return;
     if ((editedStatus === "Hoàn thành" || editedStatus === "Completed") && (project.progress || 0) < 100) {
       alert(`Tiến trình dự án chưa đạt 100% (hiện tại: ${project.progress || 0}%). Không thể chuyển sang trạng thái "Hoàn thành"!`);
       return;
     }
-    const updated = updateProject(project.id, {
+    const updates = {
       name: editedName.trim() || project.name,
       code: editedCode.trim() || project.code,
       description: editedDesc,
@@ -779,17 +780,21 @@ export default function ProjectDetailPage() {
       endDate: editedEndDate || project.endDate,
       stage: editedStage,
       status: editedStatus,
-    });
+    };
+
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, ...updates } : null);
+    setIsEditingDesc(false);
+
+    const updated = await updateProjectAsync(project.id, updates);
     if (updated) {
-      lastLocalActionTime.current = Date.now();
-      setProject(prev => prev ? { ...prev, ...updated } : null);
-      addDiaryEntry(project.id, {
-        author: "John D.",
-        content: `Cập nhật thông tin tổng quan dự án (Mã: "${editedCode || project.code}", Trạng thái: "${getStatusLabel(editedStatus)}", Giai đoạn: "${editedStage || 'Tiếp nhận'}", PM: "${editedManager || 'Chưa phân công'}", Khách hàng: "${editedCustomer || 'Chưa chọn'}")`,
+      await addDiaryEntryAsync(project.id, {
+        author: getCurrentUser()?.name || "Admin",
+        content: `Cập nhật thông tin tổng quan dự án (Mã: "${updates.code}", Trạng thái: "${getStatusLabel(editedStatus)}", Giai đoạn: "${editedStage || 'Tiếp nhận'}", PM: "${editedManager || 'Chưa phân công'}", Khách hàng: "${editedCustomer || 'Chưa chọn'}")`,
         category: "Update"
       });
-      setIsEditingDesc(false);
-      refreshProjectData();
+      const latest = getProjectById(project.id);
+      if (latest) setProject({ ...latest });
     }
   };
 
@@ -817,19 +822,31 @@ export default function ProjectDetailPage() {
     setEditedSows(prev => prev.map((s, idx) => idx === index ? { ...s, [field]: value } : s));
   };
 
-  const handleSaveSow = () => {
+  const handleSaveSow = async () => {
     if (!project) return;
     // Validate rows - only keep rows with item name
-    const validSows = editedSows.filter(s => s.item && s.item.trim() !== "");
-    const updated = updateProject(project.id, { sow: validSows });
+    const validSows = editedSows
+      .filter(s => s.item && s.item.trim() !== "")
+      .map(s => ({
+        ...s,
+        item: s.item.trim(),
+        deliverable: (s.deliverable || "").trim(),
+      }));
+
+    // Cập nhật ngay trên UI trước để người dùng thấy tức thì (tránh race condition fetch cũ từ Supabase)
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, sow: validSows } : null);
+    setIsSowModalOpen(false);
+
+    const updated = await updateProjectAsync(project.id, { sow: validSows });
     if (updated) {
-      addDiaryEntry(project.id, {
-        author: "John D.",
+      await addDiaryEntryAsync(project.id, {
+        author: getCurrentUser()?.name || "Admin",
         content: `Cập nhật bảng phạm vi công việc (SOW) dự án (${validSows.length} hạng mục)`,
         category: "Update"
       });
-      setIsSowModalOpen(false);
-      refreshProjectData();
+      const latest = getProjectById(project.id);
+      if (latest) setProject({ ...latest, sow: validSows });
     }
   };
 
@@ -841,22 +858,26 @@ export default function ProjectDetailPage() {
     setIsEditingNotes(true);
   };
 
-  const handleSaveNotes = () => {
+  const handleSaveNotes = async () => {
     if (!project) return;
     const parsedNotes = editedNotesRaw
       .split("\n")
       .map(line => line.trim())
       .filter(line => line !== "");
-      
-    const updated = updateProject(project.id, { notes: parsedNotes });
+
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, notes: parsedNotes } : null);
+    setIsEditingNotes(false);
+
+    const updated = await updateProjectAsync(project.id, { notes: parsedNotes });
     if (updated) {
-      addDiaryEntry(project.id, {
-        author: "John D.",
+      await addDiaryEntryAsync(project.id, {
+        author: getCurrentUser()?.name || "Admin",
         content: `Cập nhật ghi chú triển khai dự án`,
         category: "Update"
       });
-      setIsEditingNotes(false);
-      refreshProjectData();
+      const latest = getProjectById(project.id);
+      if (latest) setProject({ ...latest, notes: parsedNotes });
     }
   };
 
@@ -1031,14 +1052,10 @@ export default function ProjectDetailPage() {
       if (match) {
         setProject(prev => {
           if (!prev) return match;
-          // If user just interacted with stage or status locally, protect against stale echoes
-          const isRecentLocalChange = Date.now() - lastLocalActionTime.current < 2500;
+          // If user just updated locally (SOW, notes, info, stage, status), protect against stale realtime echoes
+          const isRecentLocalChange = Date.now() - lastLocalActionTime.current < 3000;
           if (isRecentLocalChange) {
-            return {
-              ...match,
-              stage: prev.stage || match.stage,
-              status: prev.status || match.status
-            };
+            return prev;
           }
           return match;
         });
@@ -1063,17 +1080,17 @@ export default function ProjectDetailPage() {
     if (loadedProj) {
       setProject(loadedProj);
     }
+    // Tránh race condition khi vừa lưu cục bộ (Supabase chưa kịp commit)
+    if (Date.now() - lastLocalActionTime.current < 3000) {
+      return;
+    }
     fetchProjectById(projectId).then(fresh => {
       if (fresh) {
         setProject(prev => {
           if (!prev) return fresh;
-          const isRecentLocalChange = Date.now() - lastLocalActionTime.current < 2500;
+          const isRecentLocalChange = Date.now() - lastLocalActionTime.current < 3000;
           if (isRecentLocalChange) {
-            return {
-              ...fresh,
-              stage: prev.stage || fresh.stage,
-              status: prev.status || fresh.status
-            };
+            return prev;
           }
           return fresh;
         });
@@ -3737,23 +3754,47 @@ export default function ProjectDetailPage() {
               <div className="lg:col-span-2 space-y-6">
                 
                 {/* Project Description & Overview Details Card */}
-                <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
-                      <Info size={18} className="text-blue-500" />
-                      <span>Thông tin &amp; Mô tả Dự án</span>
-                    </h3>
+                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden">
+                  {/* Card Header */}
+                  <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50/70 via-white to-white">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+                        <Info size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-bold text-slate-800 text-base">Thông tin &amp; Mô tả Dự án</h3>
+                          {project.code && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 font-mono text-[11px] font-bold">
+                              {project.code}
+                            </span>
+                          )}
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            project.projectType === "internal"
+                              ? "bg-purple-50 text-purple-700 border-purple-200/70"
+                              : "bg-slate-100 text-slate-600 border-slate-200"
+                          }`}>
+                            {project.projectType === "internal" ? "Dự án nội bộ" : "Dự án triển khai"}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                          Tổng quan phạm vi, đối tác, nhân sự phụ trách và lịch trình thực hiện
+                        </p>
+                      </div>
+                    </div>
+
                     {!isEditingDesc && (
                       <button
                         onClick={handleStartEditDesc}
-                        className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                        className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 px-3 py-1.5 rounded-xl transition cursor-pointer shrink-0"
                       >
                         <Edit size={13} />
                         <span>Sửa thông tin</span>
                       </button>
                     )}
                   </div>
-                  
+
+                  <div className="p-6 space-y-5">
                   {isEditingDesc ? (
                     <div className="space-y-4 pt-1 bg-slate-50/70 p-4 rounded-xl border border-slate-200">
                       {/* Row 1: Project Name & Code */}
@@ -4060,60 +4101,172 @@ export default function ProjectDetailPage() {
                       </div>
                     </div>
                   ) : (
-                    <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
-                      {project.description || "Chưa có mô tả chi tiết cho dự án này."}
-                    </p>
-                  )}
-                  
-                  {/* Additional Meta Details */}
-                  {!isEditingDesc && (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-4 border-t border-slate-100 text-xs">
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Khách hàng</span>
-                        <span className="font-bold text-slate-700 text-sm flex items-center gap-1">
-                          <Building2 size={14} className="text-blue-500 shrink-0" />
-                          <span className="truncate">{project.customer || "Chưa chọn khách hàng"}</span>
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Hợp đồng liên quan</span>
-                        <span className="font-bold text-slate-700 text-sm flex items-center gap-1">
-                          <FileText size={14} className="text-indigo-500 shrink-0" />
-                          <span className="truncate">{project.contractNo || "Chưa gắn hợp đồng"}</span>
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Cơ hội liên kết</span>
-                        <span className="font-bold text-slate-700 text-sm flex items-center gap-1">
-                          <Tag size={14} className="text-amber-500 shrink-0" />
-                          <span className="truncate">{project.opportunityCode ? `[${project.opportunityCode}] ${project.opportunityName || ""}` : "Chưa gắn cơ hội"}</span>
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Chủ nhiệm (PM)</span>
-                        <span className="font-bold text-slate-700 text-sm flex items-center gap-1">
-                          <User size={14} className="text-purple-500 shrink-0" />
-                          <span className="truncate">{project.manager || "Chưa phân công"}</span>
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Giai đoạn</span>
-                        <div>
-                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${getStageBadgeClass(project.stage)}`}>
-                            {project.stage || "Tiếp nhận"}
-                          </span>
+                    <>
+                      {/* Mô tả chi tiết dự án */}
+                      <div className="bg-slate-50/80 border border-slate-200/70 rounded-xl p-4">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Mô tả chi tiết dự án
                         </div>
+                        <p className={`text-sm leading-relaxed whitespace-pre-line ${project.description ? "text-slate-700" : "text-slate-400 italic"}`}>
+                          {project.description || "Chưa có mô tả chi tiết cho dự án này."}
+                        </p>
                       </div>
-                      <div className="space-y-1">
-                        <span className="text-slate-400 font-medium block">Trạng thái</span>
-                        <div>
-                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${getStatusBadgeClass(project.status)}`}>
-                            {getStatusLabel(project.status)}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+
+                      {/* Thông tin chi tiết (bố cục 2 cột thoáng, hiển thị đầy đủ không cắt chữ) */}
+                      {(() => {
+                        const bounds = getPlanDateBounds(project.plan);
+                        const dStart = bounds.startDate || project.startDate;
+                        const dEnd = bounds.endDate || project.endDate;
+                        let durationDays: number | null = null;
+                        if (dStart && dEnd) {
+                          const sMs = Date.parse(normalizeDateInput(dStart) + "T00:00:00");
+                          const eMs = Date.parse(normalizeDateInput(dEnd) + "T00:00:00");
+                          if (!isNaN(sMs) && !isNaN(eMs) && eMs >= sMs) {
+                            durationDays = Math.round((eMs - sMs) / (1000 * 60 * 60 * 24)) + 1;
+                          }
+                        }
+                        const hasContract = Boolean(project.contractNo);
+                        const hasOpportunity = Boolean(project.opportunityCode || project.opportunityName);
+                        const sowCount = getSowData(project).length;
+
+                        return (
+                          <div className="space-y-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {/* Khách hàng */}
+                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-blue-200 transition">
+                                <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0 mt-0.5">
+                                  <Building2 size={15} />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                    Khách hàng / Đối tác
+                                  </span>
+                                  <span className="text-sm font-bold text-slate-800 leading-snug break-words block mt-0.5">
+                                    {project.customer || "Chưa chọn khách hàng"}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Hợp đồng / Cơ hội liên kết */}
+                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-indigo-200 transition">
+                                <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${
+                                  hasContract
+                                    ? "bg-indigo-50 border-indigo-100 text-indigo-600"
+                                    : hasOpportunity
+                                      ? "bg-amber-50 border-amber-100 text-amber-600"
+                                      : "bg-slate-50 border-slate-200 text-slate-400"
+                                }`}>
+                                  {hasOpportunity && !hasContract ? <Tag size={15} /> : <FileText size={15} />}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                    {hasContract && hasOpportunity
+                                      ? "Hợp đồng & Cơ hội liên kết"
+                                      : hasContract
+                                        ? "Hợp đồng liên quan"
+                                        : hasOpportunity
+                                          ? "Cơ hội liên kết"
+                                          : "Hợp đồng / Cơ hội liên kết"}
+                                  </span>
+                                  {hasContract || hasOpportunity ? (
+                                    <div className="mt-0.5 space-y-1">
+                                      {hasContract && (
+                                        <span className="text-sm font-bold text-indigo-700 leading-snug break-words block">
+                                          {project.contractNo}
+                                        </span>
+                                      )}
+                                      {hasOpportunity && (
+                                        <span className="text-xs font-semibold text-amber-700 leading-snug break-words block">
+                                          {project.opportunityCode ? `[${project.opportunityCode}] ` : ""}{project.opportunityName || ""}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-sm font-medium text-slate-400 italic block mt-0.5">
+                                      Chưa gắn hợp đồng hoặc cơ hội
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Chủ nhiệm dự án (PM) */}
+                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-purple-200 transition">
+                                <div className="w-8 h-8 rounded-lg bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600 shrink-0 mt-0.5">
+                                  <User size={15} />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                    Chủ nhiệm dự án (PM)
+                                  </span>
+                                  <span className="text-sm font-bold text-slate-800 leading-snug break-words block mt-0.5">
+                                    {project.manager || "Chưa phân công"}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Thời gian thực hiện */}
+                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-emerald-200 transition">
+                                <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0 mt-0.5">
+                                  <Calendar size={15} />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                    Thời gian thực hiện
+                                  </span>
+                                  <div className="flex items-center flex-wrap gap-2 mt-0.5">
+                                    <span className="text-sm font-bold text-slate-800">
+                                      {formatDate(dStart) || "—"} → {formatDate(dEnd) || "—"}
+                                    </span>
+                                    {durationDays !== null && (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-bold">
+                                        {durationDays} ngày
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Thanh trạng thái tổng hợp: Giai đoạn, Trạng thái, Tiến độ */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                              <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
+                                <span className="text-[11px] font-semibold text-slate-500">Giai đoạn hiện tại</span>
+                                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${getStageBadgeClass(project.stage)}`}>
+                                  {project.stage || "Tiếp nhận"}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
+                                <span className="text-[11px] font-semibold text-slate-500">Trạng thái dự án</span>
+                                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${getStatusBadgeClass(project.status)}`}>
+                                  {getStatusLabel(project.status)}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-col justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-semibold text-slate-500">Tiến độ tổng thể</span>
+                                  <span className="font-extrabold text-blue-600">{project.progress || 0}%</span>
+                                </div>
+                                <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      (project.progress || 0) === 100 ? "bg-emerald-500" : "bg-blue-600"
+                                    }`}
+                                    style={{ width: `${project.progress || 0}%` }}
+                                  />
+                                </div>
+                                <span className="text-[10px] text-slate-400 font-medium">
+                                  {(project.plan || []).length} hạng mục kế hoạch • {sowCount} mục SOW
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </>
                   )}
+                  </div>
                 </div>
 
                 {/* SOW (Statement of Work) Table Card */}

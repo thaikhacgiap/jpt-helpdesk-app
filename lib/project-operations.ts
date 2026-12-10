@@ -1656,6 +1656,28 @@ export function updateProject(id: string, updates: Partial<Omit<Project, 'id' | 
   return projects[index];
 }
 
+export async function updateProjectAsync(id: string, updates: Partial<Omit<Project, 'id' | 'plan' | 'timeline' | 'documents' | 'diary'>>): Promise<Project | undefined> {
+  const projects = getStoredProjects();
+  const index = projects.findIndex(p => p.id === id);
+  if (index === -1) return undefined;
+
+  projects[index] = {
+    ...projects[index],
+    ...updates
+  } as Project;
+
+  setStoredProjects(projects);
+
+  // Await sync to Supabase so subsequent reads always get updated data
+  try {
+    await saveProjectToSupabase(projects[index]);
+  } catch (err) {
+    console.warn("Supabase updateProjectAsync error:", err);
+  }
+
+  return projects[index];
+}
+
 export async function deleteProject(id: string): Promise<boolean> {
   addDeletedProjectId(id);
 
