@@ -70,7 +70,17 @@ export interface ProjectDiaryEntry {
 export interface ProjectSowItem {
   item: string;
   deliverable: string;
+  assignee?: string;
+  dueDate?: string;
   status: string;
+}
+
+export interface ProjectRiskItem {
+  id: string;
+  title: string;
+  severity: "Thấp" | "Trung bình" | "Cao";
+  mitigation?: string;
+  status: "Đang theo dõi" | "Đã xử lý";
 }
 
 export interface ProjectSubPlan {
@@ -154,6 +164,7 @@ export interface Project {
   diary: ProjectDiaryEntry[];
   sow?: ProjectSowItem[];
   notes?: string[];
+  risks?: ProjectRiskItem[];
 }
 
 const DEFAULT_PROJECTS: Project[] = [
@@ -1191,6 +1202,9 @@ export function fromDbProject(r: any): Project {
     diary: Array.isArray(r.diary) ? r.diary : [],
     sow: Array.isArray(r.sow) ? r.sow : [],
     notes: Array.isArray(r.notes) ? r.notes : [],
+    risks: Array.isArray(r.risks)
+      ? r.risks
+      : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && Array.isArray(r.plan.risks) ? r.plan.risks : []),
   };
 }
 
@@ -1217,18 +1231,20 @@ export function toDbProject(p: Partial<Project>): any {
   if (p.description !== undefined) dbObj.description = p.description;
   if (p.progress !== undefined) dbObj.progress = typeof p.progress === 'number' ? p.progress : Number(p.progress) || 0;
 
-  if (p.plan !== undefined || p.subPlans !== undefined || p.mainPlanName !== undefined || p.stage !== undefined) {
+  if (p.plan !== undefined || p.subPlans !== undefined || p.mainPlanName !== undefined || p.stage !== undefined || p.risks !== undefined) {
     const hasSubPlans = p.subPlans && p.subPlans.length > 0;
     const hasCustomMain = p.mainPlanName && p.mainPlanName !== "M-Plan";
     const hasStage = p.stage !== undefined;
+    const hasRisks = Array.isArray(p.risks) && p.risks.length > 0;
     const tasks = Array.isArray(p.plan) ? p.plan : (p.plan && (p.plan as any).tasks ? (p.plan as any).tasks : []);
-    if (hasSubPlans || hasCustomMain || hasStage) {
+    if (hasSubPlans || hasCustomMain || hasStage || hasRisks) {
       dbObj.plan = {
         isMultiPlan: true,
         mainPlanName: p.mainPlanName || "M-Plan",
         tasks,
         subPlans: p.subPlans || [],
-        stage: p.stage
+        stage: p.stage,
+        risks: p.risks || []
       };
     } else {
       dbObj.plan = tasks;

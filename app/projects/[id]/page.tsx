@@ -44,6 +44,7 @@ import {
   ProjectDocument,
   ProjectDiaryEntry,
   ProjectSowItem,
+  ProjectRiskItem,
   ProjectStage,
   PROJECT_STATUS_OPTIONS,
   PROJECT_STAGE_OPTIONS
@@ -105,7 +106,9 @@ import {
   Search,
   ClipboardList,
   Maximize2,
-  Minimize2
+  Minimize2,
+  MoreHorizontal,
+  AlertTriangle
 } from "lucide-react";
 
 const TABLE_COLUMNS = [
@@ -455,6 +458,13 @@ export default function ProjectDetailPage() {
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [editedNotesRaw, setEditedNotesRaw] = useState("");
 
+  // Header overflow menu, Quick Description edit & Risks Modal States
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const [isEditingOnlyDesc, setIsEditingOnlyDesc] = useState(false);
+  const [quickDescDraft, setQuickDescDraft] = useState("");
+  const [isRiskModalOpen, setIsRiskModalOpen] = useState(false);
+  const [editedRisks, setEditedRisks] = useState<ProjectRiskItem[]>([]);
+
   // Plan Edit State
   const lastLocalActionTime = useRef<number>(0);
   const [isEditingPlan, setIsEditingPlan] = useState(false);
@@ -803,15 +813,15 @@ export default function ProjectDetailPage() {
     if (!project) return;
     const current = getSowData(project);
     if (current.length === 0) {
-      setEditedSows([{ item: "", deliverable: "", status: "Chưa triển khai" }]);
+      setEditedSows([{ item: "", deliverable: "", assignee: "", dueDate: "", status: "Chưa triển khai" }]);
     } else {
-      setEditedSows(current);
+      setEditedSows(current.map(s => ({ assignee: "", dueDate: "", ...s })));
     }
     setIsSowModalOpen(true);
   };
 
   const handleAddSowRow = () => {
-    setEditedSows(prev => [...prev, { item: "", deliverable: "", status: "Chưa triển khai" }]);
+    setEditedSows(prev => [...prev, { item: "", deliverable: "", assignee: "", dueDate: "", status: "Chưa triển khai" }]);
   };
 
   const handleRemoveSowRow = (index: number) => {
@@ -820,6 +830,17 @@ export default function ProjectDetailPage() {
 
   const handleSowInputChange = (index: number, field: keyof ProjectSowItem, value: string) => {
     setEditedSows(prev => prev.map((s, idx) => idx === index ? { ...s, [field]: value } : s));
+  };
+
+  // Inline update for SOW status / assignee / dueDate directly from table
+  const handleInlineSowFieldChange = async (index: number, field: keyof ProjectSowItem, value: string) => {
+    if (!project) return;
+    const currentSows = getSowData(project);
+    if (!currentSows[index]) return;
+    const nextSows = currentSows.map((s, idx) => idx === index ? { ...s, [field]: value } : s);
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, sow: nextSows } : null);
+    await updateProjectAsync(project.id, { sow: nextSows });
   };
 
   const handleSaveSow = async () => {
@@ -831,6 +852,8 @@ export default function ProjectDetailPage() {
         ...s,
         item: s.item.trim(),
         deliverable: (s.deliverable || "").trim(),
+        assignee: (s.assignee || "").trim(),
+        dueDate: (s.dueDate || "").trim(),
       }));
 
     // Cập nhật ngay trên UI trước để người dùng thấy tức thì (tránh race condition fetch cũ từ Supabase)
@@ -847,6 +870,80 @@ export default function ProjectDetailPage() {
       });
       const latest = getProjectById(project.id);
       if (latest) setProject({ ...latest, sow: validSows });
+    }
+  };
+
+  // Quick Description inline edit handlers
+  const handleStartQuickDesc = () => {
+    if (!project) return;
+    setQuickDescDraft(project.description || "");
+    setIsEditingOnlyDesc(true);
+  };
+
+  const handleSaveQuickDesc = async () => {
+    if (!project) return;
+    const nextDesc = quickDescDraft.trim();
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, description: nextDesc } : null);
+    setIsEditingOnlyDesc(false);
+    const updated = await updateProjectAsync(project.id, { description: nextDesc });
+    if (updated) {
+      await addDiaryEntryAsync(project.id, {
+        author: getCurrentUser()?.name || "Admin",
+        content: "Cập nhật mô tả dự án",
+        category: "Update"
+      });
+      const latest = getProjectById(project.id);
+      if (latest) setProject({ ...latest, description: nextDesc });
+    }
+  };
+
+  // Risk Modal Handlers
+  const handleOpenRiskModal = () => {
+    if (!project) return;
+    const current = project.risks || [];
+    if (current.length === 0) {
+      setEditedRisks([{ id: `risk-${Date.now()}`, title: "", severity: "Trung bình", mitigation: "", status: "Đang theo dõi" }]);
+    } else {
+      setEditedRisks(current.map(r => ({ ...r })));
+    }
+    setIsRiskModalOpen(true);
+  };
+
+  const handleAddRiskRow = () => {
+    setEditedRisks(prev => [...prev, { id: `risk-${Date.now()}-${prev.length}`, title: "", severity: "Trung bình", mitigation: "", status: "Đang theo dõi" }]);
+  };
+
+  const handleRemoveRiskRow = (index: number) => {
+    setEditedRisks(prev => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleRiskChange = (index: number, field: keyof ProjectRiskItem, value: string) => {
+    setEditedRisks(prev => prev.map((r, idx) => idx === index ? { ...r, [field]: value } : r));
+  };
+
+  const handleSaveRisks = async () => {
+    if (!project) return;
+    const validRisks = editedRisks
+      .filter(r => r.title && r.title.trim() !== "")
+      .map((r, i) => ({
+        ...r,
+        id: r.id || `risk-${Date.now()}-${i}`,
+        title: r.title.trim(),
+        mitigation: (r.mitigation || "").trim(),
+      }));
+    lastLocalActionTime.current = Date.now();
+    setProject(prev => prev ? { ...prev, risks: validRisks } : null);
+    setIsRiskModalOpen(false);
+    const updated = await updateProjectAsync(project.id, { risks: validRisks });
+    if (updated) {
+      await addDiaryEntryAsync(project.id, {
+        author: getCurrentUser()?.name || "Admin",
+        content: `Cập nhật danh sách rủi ro dự án (${validRisks.length} mục)`,
+        category: "Update"
+      });
+      const latest = getProjectById(project.id);
+      if (latest) setProject({ ...latest, risks: validRisks });
     }
   };
 
@@ -3536,207 +3633,220 @@ export default function ProjectDetailPage() {
 
   return (
     <MainLayout>
-      {/* Subheader Back Link */}
-      <div className="mb-4">
-        <Link href="/projects" className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-500 hover:text-blue-600 transition">
-          <ArrowLeft size={16} />
-          <span>Danh sách dự án</span>
-        </Link>
-      </div>
-
-      {/* Project Banner Card with Integrated Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm mb-4 overflow-hidden">
-        <div className="px-5 py-2.5 pb-0">
-          {/* Row 1: Code, Customer, PM, Time (Upper Row) */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pb-2.5 border-b border-slate-100 text-xs text-slate-500 font-medium">
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-[10px] font-mono font-bold text-slate-400 bg-slate-50 border border-slate-100 px-1.5 py-0.5 rounded">
-                {project.code}
-              </span>
-              <span className="flex items-center gap-1">
-                <Building2 size={13} className="text-slate-400" />
-                <span>{project.customer}</span>
-              </span>
-            </div>
-            
-            <div className="flex items-center gap-4 flex-wrap">
-              <span className="flex items-center gap-1">
-                <User size={13} className="text-slate-400" />
-                <span>PM: <strong className="text-slate-700 font-bold">{project.manager || "Chưa phân công"}</strong></span>
-              </span>
-              <span className="flex items-center gap-1" title="Thời gian thực hiện kế hoạch (tự động lấy Min bắt đầu - Max kết thúc từ các công việc)">
-                <Calendar size={13} className="text-slate-400" />
-                <span>{(() => {
-                  const bounds = getPlanDateBounds(project.plan);
-                  const dStart = bounds.startDate || project.startDate;
-                  const dEnd = bounds.endDate || project.endDate;
-                  return `${formatDate(dStart) || "—"} - ${formatDate(dEnd) || "—"}`;
-                })()}</span>
-              </span>
-            </div>
+      {/* Project Banner Header + Clean Underline Tabs */}
+      <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs mb-4">
+        <div className="px-5 pt-4 pb-3">
+          {/* Top micro-row: Back icon + Code badge + Customer name */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link
+              href="/projects"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
+              title="Quay lại danh sách dự án"
+            >
+              <ArrowLeft size={15} />
+            </Link>
+            <span className="text-[11px] font-mono font-bold text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-md">
+              {project.code}
+            </span>
+            <span className="text-xs font-medium text-slate-500">
+              {project.customer || "Chưa chọn khách hàng"}
+            </span>
           </div>
 
-          {/* Row 2: Title, Progress, Status (Middle Row) */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 py-2.5">
-            <div className="flex-1 flex flex-col md:flex-row md:items-center gap-4 min-w-0">
-              <h1 className="text-xl font-extrabold text-slate-900 truncate" title={project.name}>
-                {project.name}
-              </h1>
-              
-              {/* Progress Section (Same row as title) */}
-              <div className="flex items-center gap-3 shrink-0 min-w-[200px]">
-                <div className="flex-1 bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                  <div 
-                    className="bg-blue-600 h-full rounded-full transition-all duration-500" 
-                    style={{ width: `${project.progress}%` }}
-                  />
-                </div>
-                <span className="text-xs font-bold text-blue-600 shrink-0">{project.progress}%</span>
-              </div>
-            </div>
+          {/* Main Title Row + Stage / Status / More Menu */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mt-1.5">
+            <h1 className="text-xl font-extrabold text-slate-900 tracking-tight leading-snug" title={project.name}>
+              {project.name}
+            </h1>
 
-            {/* Right Status Controller & Actions */}
-            <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-              {/* Giai đoạn Controller */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs text-slate-500 font-semibold">Giai đoạn:</span>
-                <div className="relative">
-                  <select
-                    value={project.stage || "Tiếp nhận"}
-                    onChange={(e) => handleStageChange(e.target.value as ProjectStage)}
-                    className={`text-[11px] font-bold px-2.5 py-1.5 border rounded-lg outline-none bg-white appearance-none pr-8 cursor-pointer ${getStageBadgeClass(project.stage)}`}
-                  >
-                    {PROJECT_STAGE_OPTIONS.map((stg) => (
-                      <option key={stg} value={stg}>{stg}</option>
-                    ))}
-                  </select>
-                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500 font-bold text-[8px]">
-                    ▼
-                  </div>
-                </div>
+            {/* Right Controllers */}
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {/* Giai đoạn Dropdown */}
+              <div className="relative inline-flex items-center">
+                <span className="pointer-events-none absolute left-3 text-xs font-medium text-slate-500">
+                  Giai đoạn:
+                </span>
+                <select
+                  value={project.stage || "Tiếp nhận"}
+                  onChange={(e) => handleStageChange(e.target.value as ProjectStage)}
+                  className="text-xs font-bold text-slate-800 bg-white border border-slate-200 hover:border-slate-300 rounded-lg pl-[70px] pr-7 py-1.5 outline-none appearance-none cursor-pointer transition shadow-3xs"
+                  title="Thay đổi giai đoạn dự án"
+                >
+                  {PROJECT_STAGE_OPTIONS.map((stg) => (
+                    <option key={stg} value={stg}>{stg}</option>
+                  ))}
+                </select>
+                <span className="pointer-events-none absolute right-2.5 text-[9px] text-slate-400">▾</span>
               </div>
 
-              {/* Trạng thái Controller */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs text-slate-500 font-semibold">Trạng thái:</span>
-                <div className="relative">
-                  <select
-                    value={project.status}
-                    onChange={(e) => handleStatusChange(e.target.value as Project["status"])}
-                    className={`text-[11px] font-bold px-2.5 py-1.5 border rounded-lg outline-none bg-white appearance-none pr-8 cursor-pointer ${getStatusBadgeClass(project.status)}`}
-                  >
-                    {PROJECT_STATUS_OPTIONS.map((opt) => {
-                      const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
-                      return (
-                        <option key={opt.value} value={opt.value} disabled={isDisabled}>
-                          {opt.label}{isDisabled ? " (Cần 100% tiến độ)" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500 font-bold text-[8px]">
-                    ▼
-                  </div>
-                </div>
+              {/* Trạng thái Dropdown */}
+              <div className="relative inline-flex items-center">
+                <select
+                  value={project.status}
+                  onChange={(e) => handleStatusChange(e.target.value as Project["status"])}
+                  className={`text-xs font-bold pl-3 pr-7 py-1.5 border rounded-lg outline-none appearance-none cursor-pointer transition shadow-3xs ${getStatusBadgeClass(project.status)}`}
+                  title="Thay đổi trạng thái dự án"
+                >
+                  {PROJECT_STATUS_OPTIONS.map((opt) => {
+                    const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
+                    return (
+                      <option key={opt.value} value={opt.value} disabled={isDisabled} className="bg-white text-slate-800">
+                        {opt.label}{isDisabled ? " (Cần 100%)" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+                <span className="pointer-events-none absolute right-2.5 text-[9px] opacity-70">▾</span>
               </div>
 
-              <button
-                onClick={handleDeleteProject}
-                className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                title="Xóa dự án này"
-              >
-                <Trash2 size={13} />
-                <span>Xóa dự án</span>
-              </button>
+              {/* Overflow Menu (...) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsHeaderMenuOpen(prev => !prev)}
+                  className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center transition cursor-pointer shadow-3xs"
+                  title="Tùy chọn khác"
+                >
+                  <MoreHorizontal size={16} />
+                </button>
+                {isHeaderMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setIsHeaderMenuOpen(false)}
+                    />
+                    <div className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-50 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          handleStartEditDesc();
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2 cursor-pointer"
+                      >
+                        <Edit size={13} className="text-blue-600" />
+                        <span>Sửa thông tin dự án</span>
+                      </button>
+                      <Link
+                        href="/projects"
+                        onClick={() => setIsHeaderMenuOpen(false)}
+                        className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2"
+                      >
+                        <ArrowLeft size={13} className="text-slate-400" />
+                        <span>Danh sách dự án</span>
+                      </Link>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          handleDeleteProject();
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-red-600 hover:bg-red-50 font-semibold flex items-center gap-2 cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                        <span>Xóa dự án</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Tabs Navigation Layout (Integrated, Compressed) */}
-        <div className="flex border-t border-slate-100 bg-slate-50/50 px-4 overflow-x-auto scrollbar-none">
+        {/* Clean Underline Tabs Navigation */}
+        <div className="flex items-center gap-1 border-t border-slate-100 px-5 overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab("overview")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "overview"
-                ? "border-blue-600 text-blue-600"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <Info size={14} />
-            <span>Tổng quan dự án</span>
+            <span>Tổng quan</span>
           </button>
 
-          {/* PLAN TAB: Menu phía trên chỉ hiện Kế hoạch (Plan), chi tiết Main Plan và Sub-Plan nằm ở toolbar bên dưới */}
           <button
             onClick={() => setActiveTab("plan")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "plan"
-                ? "border-blue-600 text-blue-600 bg-blue-50/60"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <ListTodo size={14} />
-            <span>Kế hoạch (Plan)</span>
-            <span className="bg-slate-200/70 text-slate-700 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
+            <span>Kế hoạch</span>
+            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+              activeTab === "plan" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
+            }`}>
               {project.plan.length + (project.subPlans?.reduce((sum, sp) => sum + (sp.tasks?.length || 0), 0) || 0)}
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab("gantt")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "gantt"
-                ? "border-blue-600 text-blue-600"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <CalendarDays size={14} />
             <span>Biểu đồ Gantt</span>
           </button>
 
           <button
             onClick={() => setActiveTab("timeline")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "timeline"
-                ? "border-blue-600 text-blue-600"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <MessageSquare size={14} />
-            <span>Trao đổi công việc</span>
-            <span className="bg-slate-100 text-slate-650 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-              {(project.chatMessages || []).length}
-            </span>
+            <span>Trao đổi</span>
+            {(project.chatMessages || []).length > 0 && (
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                activeTab === "timeline" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
+              }`}>
+                {(project.chatMessages || []).length}
+              </span>
+            )}
           </button>
 
           <button
             onClick={() => setActiveTab("document")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "document"
-                ? "border-blue-600 text-blue-600"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <FileText size={14} />
-            <span>Tài liệu (Document)</span>
-            <span className="bg-slate-100 text-slate-650 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-              {project.documents.length}
-            </span>
+            <span>Tài liệu</span>
+            {project.documents.length > 0 && (
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                activeTab === "document" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
+              }`}>
+                {project.documents.length}
+              </span>
+            )}
           </button>
 
           <button
             onClick={() => setActiveTab("diary")}
-            className={`flex items-center gap-1.5 px-4 py-2 text-[11px] font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "diary"
-                ? "border-blue-600 text-blue-600"
+                ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <BookOpen size={14} />
-            <span>Nhật ký (Project Diary)</span>
-            <span className="bg-slate-100 text-slate-650 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-              {project.diary.length}
-            </span>
+            <span>Nhật ký</span>
+            {project.diary.length > 0 && (
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                activeTab === "diary" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
+              }`}>
+                {project.diary.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -3745,660 +3855,453 @@ export default function ProjectDetailPage() {
       <div className="space-y-6">
 
         {/* TAB 0: OVERVIEW */}
-        {activeTab === "overview" && (
-          <div className="space-y-6">
-            {/* Grid for Left: Project Info & Description, Right: Implementation Notes */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              
-              {/* Left Column: Info & Description & SOW */}
-              <div className="lg:col-span-2 space-y-6">
-                
-                {/* Project Description & Overview Details Card */}
-                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden">
-                  {/* Card Header */}
-                  <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50/70 via-white to-white">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
-                        <Info size={18} />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="font-bold text-slate-800 text-base">Thông tin &amp; Mô tả Dự án</h3>
-                          {project.code && (
-                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 font-mono text-[11px] font-bold">
-                              {project.code}
-                            </span>
-                          )}
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
-                            project.projectType === "internal"
-                              ? "bg-purple-50 text-purple-700 border-purple-200/70"
-                              : "bg-slate-100 text-slate-600 border-slate-200"
-                          }`}>
-                            {project.projectType === "internal" ? "Dự án nội bộ" : "Dự án triển khai"}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                          Tổng quan phạm vi, đối tác, nhân sự phụ trách và lịch trình thực hiện
-                        </p>
-                      </div>
-                    </div>
+        {activeTab === "overview" && (() => {
+          const planBounds = getPlanDateBounds(project.plan);
+          const effStart = planBounds.startDate || project.startDate;
+          const effEnd = planBounds.endDate || project.endDate;
+          const normStart = normalizeDateInput(effStart);
+          const normEnd = normalizeDateInput(effEnd);
 
-                    {!isEditingDesc && (
-                      <button
-                        onClick={handleStartEditDesc}
-                        className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 px-3 py-1.5 rounded-xl transition cursor-pointer shrink-0"
-                      >
-                        <Edit size={13} />
-                        <span>Sửa thông tin</span>
-                      </button>
-                    )}
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          const startMs = normStart ? new Date(normStart + "T00:00:00").getTime() : NaN;
+          const endMs = normEnd ? new Date(normEnd + "T00:00:00").getTime() : NaN;
+
+          const plannedDays = !isNaN(startMs) && !isNaN(endMs) && endMs >= startMs
+            ? Math.round((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1
+            : null;
+
+          const isFinishedOrCancelled =
+            project.status === "Hoàn thành" ||
+            project.status === "Completed" ||
+            project.status === "Hủy bỏ";
+
+          const overdueDays = !isFinishedOrCancelled && !isNaN(endMs) && today.getTime() > endMs
+            ? Math.round((today.getTime() - endMs) / (1000 * 60 * 60 * 24))
+            : 0;
+
+          const remainingDays = !isFinishedOrCancelled && !isNaN(endMs) && today.getTime() <= endMs
+            ? Math.round((endMs - today.getTime()) / (1000 * 60 * 60 * 24))
+            : null;
+
+          const formatShortStart = (startIso: string, endIso: string) => {
+            if (!startIso) return "—";
+            const sp = startIso.split("-");
+            const ep = endIso ? endIso.split("-") : [];
+            if (sp.length === 3) {
+              if (ep.length === 3 && sp[0] === ep[0]) return `${sp[2]}/${sp[1]}`;
+              return `${sp[2]}/${sp[1]}/${sp[0]}`;
+            }
+            return formatDate(startIso);
+          };
+
+          const totalPlanTasks = project.plan.length + (project.subPlans?.reduce((sum, sp) => sum + (sp.tasks?.length || 0), 0) || 0);
+          const sowList = getSowData(project);
+          const riskList = project.risks || [];
+          const activeRisksCount = riskList.filter(r => r.status !== "Đã xử lý").length;
+          const hasContract = Boolean(project.contractNo);
+          const hasOpportunity = Boolean(project.opportunityCode || project.opportunityName);
+          const minVisualRows = Math.max(7, sowList.length);
+
+          return (
+            <div className="space-y-4">
+              {/* Row 1: Overdue Alert Banner */}
+              {overdueDays > 0 && (
+                <div className="bg-red-50/90 border border-red-200/80 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-red-700 font-semibold">
+                    <AlertTriangle size={15} className="text-red-500 shrink-0" />
+                    <span>
+                      Dự án quá hạn {overdueDays} ngày so với kế hoạch (kết thúc {formatDate(effEnd)}).
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleStartEditDesc}
+                    className="font-bold text-red-700 hover:text-red-900 underline underline-offset-2 cursor-pointer"
+                  >
+                    Điều chỉnh mốc thời gian
+                  </button>
+                </div>
+              )}
 
-                  <div className="p-6 space-y-5">
-                  {isEditingDesc ? (
-                    <div className="space-y-4 pt-1 bg-slate-50/70 p-4 rounded-xl border border-slate-200">
-                      {/* Row 1: Project Name & Code */}
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                        <div className="md:col-span-8">
-                          <label className="block text-xs font-bold text-slate-700 mb-1">
-                            Tên dự án <span className="text-red-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            value={editedName}
-                            onChange={(e) => setEditedName(e.target.value)}
-                            placeholder="Nhập tên dự án..."
-                            className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white font-medium"
-                          />
-                        </div>
-                        <div className="md:col-span-4">
-                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
-                            <span>Mã dự án</span>
-                            <span className="text-[10px] text-blue-600 font-normal lowercase">(tự điền từ HĐ / cơ hội)</span>
-                          </label>
-                          <input
-                            type="text"
-                            value={editedCode}
-                            onChange={(e) => setEditedCode(e.target.value)}
-                            placeholder="VD: TT03-PJ-0991"
-                            className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white font-mono uppercase font-semibold text-blue-700"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Row 2: Description */}
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Mô tả chi tiết dự án
-                        </label>
-                        <textarea
-                          value={editedDesc}
-                          onChange={(e) => setEditedDesc(e.target.value)}
-                          rows={3}
-                          className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white resize-none"
-                          placeholder="Nhập mô tả chi tiết của dự án..."
-                        />
-                      </div>
-
-                      {/* Row 3: Customer & Manager (PM) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
-                            <Building2 size={13} className="text-blue-500 shrink-0" />
-                            <span>Khách hàng</span>
-                          </label>
-                          <CustomerSearchSelect
-                            value={editedCustomerId}
-                            valueKey="id"
-                            onChange={(val, cust) => handleCustomerSelect(val, cust)}
-                            customers={customerList}
-                            placeholder="-- Tìm và chọn khách hàng --"
-                            className="w-full text-xs"
-                            size="sm"
-                          />
-                          {editedCustomer && !editedCustomerId && (
-                            <p className="text-[10px] text-slate-500 mt-1 truncate">
-                              Tên hiện tại: <strong className="text-slate-700">{editedCustomer}</strong>
-                            </p>
-                          )}
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
-                            <User size={13} className="text-purple-500 shrink-0" />
-                            <span>Chủ nhiệm dự án (PM)</span>
-                          </label>
-                          <StaffSearchSelect
-                            value={editedManager}
-                            valueKey="name"
-                            onChange={(val) => setEditedManager(val)}
-                            staffList={staffList}
-                            placeholder="-- Tìm và chọn chủ nhiệm dự án (PM) --"
-                            className="w-full text-xs"
-                            size="sm"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Row 4: Option Link Source (Contract vs Opportunity) */}
-                      <div className="space-y-2 p-3 bg-slate-50/70 border border-slate-200/80 rounded-2xl">
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <label className="text-xs font-semibold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
-                            <span>Liên kết dự án từ</span>
-                            <span className="text-red-500">*</span>
-                            <span className="text-[11px] text-slate-400 font-normal lowercase">(chọn 1 trong 2)</span>
-                          </label>
-
-                          {/* Radio Option Buttons */}
-                          <div className="inline-flex items-center bg-white p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditLinkSource("contract");
-                                setEditedOpportunityId("");
-                                setEditedOpportunityCode("");
-                                setEditedOpportunityName("");
-                                const list = customerContracts.length > 0 ? customerContracts : allContracts;
-                                const c = list.find(item => item.id === editedContractId);
-                                if (c) {
-                                  const nextCode = c.project_id || c.code || c.contract_no;
-                                  if (nextCode) setEditedCode(nextCode);
-                                }
-                              }}
-                              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                                editLinkSource === "contract"
-                                  ? "bg-blue-600 text-white shadow-xs"
-                                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-                              }`}
-                            >
-                              <FileText size={13} />
-                              <span>Hợp đồng (Contract)</span>
-                              {(customerContracts.length > 0 ? customerContracts.length : allContracts.length) > 0 && (
-                                <span className={`text-[9px] px-1.5 py-0.2 rounded-full font-bold ${
-                                  editLinkSource === "contract" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                                }`}>
-                                  {customerContracts.length > 0 ? customerContracts.length : allContracts.length}
-                                </span>
-                              )}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditLinkSource("opportunity");
-                                setEditedContractId("");
-                                setEditedContractNo("");
-                                const o = customerOpportunities.find(item => item.id === editedOpportunityId);
-                                if (o && o.code) {
-                                  setEditedCode(o.code);
-                                }
-                              }}
-                              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                                editLinkSource === "opportunity"
-                                  ? "bg-amber-600 text-white shadow-xs"
-                                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
-                              }`}
-                            >
-                              <Sparkles size={13} />
-                              <span>Cơ hội (Opportunity)</span>
-                              {customerOpportunities.length > 0 && (
-                                <span className={`text-[9px] px-1.5 py-0.2 rounded-full font-bold ${
-                                  editLinkSource === "opportunity" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                                }`}>
-                                  {customerOpportunities.length}
-                                </span>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Dropdown tương ứng */}
-                        {editLinkSource === "contract" ? (
-                          <div>
-                            <select
-                              value={editedContractId || ""}
-                              onChange={(e) => handleContractSelect(e.target.value)}
-                              className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
-                            >
-                              <option value="">-- Không gắn hợp đồng --</option>
-                              {customerContracts.length > 0 ? (
-                                <>
-                                  <optgroup label={`Hợp đồng của khách hàng (${customerContracts.length})`}>
-                                    {customerContracts.map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {c.contract_no || c.code} {c.project_id ? `(Project ID: ${c.project_id})` : ""} - {c.service || c.name || "Hợp đồng"}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  {allContracts.filter(ac => !customerContracts.some(cc => cc.id === ac.id)).length > 0 && (
-                                    <optgroup label="Hợp đồng khác trong hệ thống">
-                                      {allContracts
-                                        .filter(ac => !customerContracts.some(cc => cc.id === ac.id))
-                                        .map((c) => (
-                                          <option key={c.id} value={c.id}>
-                                            {c.contract_no || c.code} {c.project_id ? `(Project ID: ${c.project_id})` : ""} - {c.customer || c.service || c.name || "Hợp đồng"}
-                                          </option>
-                                        ))}
-                                    </optgroup>
-                                  )}
-                                </>
-                              ) : (
-                                allContracts.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.contract_no || c.code} {c.project_id ? `(Project ID: ${c.project_id})` : ""} - {c.customer || c.service || c.name || "Hợp đồng"}
-                                  </option>
-                                ))
-                              )}
-                            </select>
-                          </div>
-                        ) : (
-                          <div>
-                            <select
-                              value={editedOpportunityId || ""}
-                              onChange={(e) => handleOpportunitySelect(e.target.value)}
-                              disabled={customerOpportunities.length === 0}
-                              className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500 text-xs bg-white cursor-pointer font-medium disabled:bg-slate-100 disabled:text-slate-400"
-                            >
-                              <option value="">
-                                {customerOpportunities.length === 0
-                                  ? "-- Không có cơ hội liên quan cho khách hàng này --"
-                                  : "-- Chọn cơ hội liên kết dự án --"}
-                              </option>
-                              {customerOpportunities.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  [{o.code}] {o.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Row 5: Start & End Dates */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
-                            <Calendar size={13} className="text-emerald-500 shrink-0" />
-                            <span>Ngày bắt đầu dự án</span>
-                          </label>
-                          <input
-                            type="date"
-                            value={editedStartDate}
-                            onChange={(e) => setEditedStartDate(e.target.value)}
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
-                            <Calendar size={13} className="text-rose-500 shrink-0" />
-                            <span>Ngày kết thúc dự kiến</span>
-                          </label>
-                          <input
-                            type="date"
-                            value={editedEndDate}
-                            onChange={(e) => setEditedEndDate(e.target.value)}
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Row 6: Trạng thái & Giai đoạn */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">
-                            Trạng thái dự án
-                          </label>
-                          <select
-                            value={editedStatus}
-                            onChange={(e) => setEditedStatus(e.target.value as Project["status"])}
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
-                          >
-                            {PROJECT_STATUS_OPTIONS.map((opt) => {
-                              const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
-                              return (
-                                <option key={opt.value} value={opt.value} disabled={isDisabled}>
-                                  {opt.label}{isDisabled ? " (Cần 100% tiến độ)" : ""}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">
-                            Giai đoạn dự án
-                          </label>
-                          <select
-                            value={editedStage}
-                            onChange={(e) => setEditedStage(e.target.value as ProjectStage)}
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
-                          >
-                            {PROJECT_STAGE_OPTIONS.map((stg) => (
-                              <option key={stg} value={stg}>{stg}</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Action buttons */}
-                      <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingDesc(false)}
-                          className="px-3.5 py-2 border border-slate-200 rounded-xl hover:bg-slate-100 text-slate-700 font-bold transition cursor-pointer"
-                        >
-                          Hủy
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSaveDesc}
-                          className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition shadow-xs hover:shadow-md cursor-pointer flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 size={14} />
-                          <span>Lưu thay đổi</span>
-                        </button>
-                      </div>
+              {/* Row 2: 4 KPI Metric Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                {/* KPI 1: TIẾN ĐỘ */}
+                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-4 flex flex-col justify-between gap-2.5">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                      TIẾN ĐỘ
+                    </span>
+                    <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                      {project.progress || 0}%
                     </div>
-                  ) : (
-                    <>
-                      {/* Mô tả chi tiết dự án */}
-                      <div className="bg-slate-50/80 border border-slate-200/70 rounded-xl p-4">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                          Mô tả chi tiết dự án
-                        </div>
-                        <p className={`text-sm leading-relaxed whitespace-pre-line ${project.description ? "text-slate-700" : "text-slate-400 italic"}`}>
-                          {project.description || "Chưa có mô tả chi tiết cho dự án này."}
-                        </p>
-                      </div>
-
-                      {/* Thông tin chi tiết (bố cục 2 cột thoáng, hiển thị đầy đủ không cắt chữ) */}
-                      {(() => {
-                        const bounds = getPlanDateBounds(project.plan);
-                        const dStart = bounds.startDate || project.startDate;
-                        const dEnd = bounds.endDate || project.endDate;
-                        let durationDays: number | null = null;
-                        if (dStart && dEnd) {
-                          const sMs = Date.parse(normalizeDateInput(dStart) + "T00:00:00");
-                          const eMs = Date.parse(normalizeDateInput(dEnd) + "T00:00:00");
-                          if (!isNaN(sMs) && !isNaN(eMs) && eMs >= sMs) {
-                            durationDays = Math.round((eMs - sMs) / (1000 * 60 * 60 * 24)) + 1;
-                          }
-                        }
-                        const hasContract = Boolean(project.contractNo);
-                        const hasOpportunity = Boolean(project.opportunityCode || project.opportunityName);
-                        const sowCount = getSowData(project).length;
-
-                        return (
-                          <div className="space-y-4">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                              {/* Khách hàng */}
-                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-blue-200 transition">
-                                <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0 mt-0.5">
-                                  <Building2 size={15} />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
-                                    Khách hàng / Đối tác
-                                  </span>
-                                  <span className="text-sm font-bold text-slate-800 leading-snug break-words block mt-0.5">
-                                    {project.customer || "Chưa chọn khách hàng"}
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* Hợp đồng / Cơ hội liên kết */}
-                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-indigo-200 transition">
-                                <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${
-                                  hasContract
-                                    ? "bg-indigo-50 border-indigo-100 text-indigo-600"
-                                    : hasOpportunity
-                                      ? "bg-amber-50 border-amber-100 text-amber-600"
-                                      : "bg-slate-50 border-slate-200 text-slate-400"
-                                }`}>
-                                  {hasOpportunity && !hasContract ? <Tag size={15} /> : <FileText size={15} />}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
-                                    {hasContract && hasOpportunity
-                                      ? "Hợp đồng & Cơ hội liên kết"
-                                      : hasContract
-                                        ? "Hợp đồng liên quan"
-                                        : hasOpportunity
-                                          ? "Cơ hội liên kết"
-                                          : "Hợp đồng / Cơ hội liên kết"}
-                                  </span>
-                                  {hasContract || hasOpportunity ? (
-                                    <div className="mt-0.5 space-y-1">
-                                      {hasContract && (
-                                        <span className="text-sm font-bold text-indigo-700 leading-snug break-words block">
-                                          {project.contractNo}
-                                        </span>
-                                      )}
-                                      {hasOpportunity && (
-                                        <span className="text-xs font-semibold text-amber-700 leading-snug break-words block">
-                                          {project.opportunityCode ? `[${project.opportunityCode}] ` : ""}{project.opportunityName || ""}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-sm font-medium text-slate-400 italic block mt-0.5">
-                                      Chưa gắn hợp đồng hoặc cơ hội
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Chủ nhiệm dự án (PM) */}
-                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-purple-200 transition">
-                                <div className="w-8 h-8 rounded-lg bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600 shrink-0 mt-0.5">
-                                  <User size={15} />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
-                                    Chủ nhiệm dự án (PM)
-                                  </span>
-                                  <span className="text-sm font-bold text-slate-800 leading-snug break-words block mt-0.5">
-                                    {project.manager || "Chưa phân công"}
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* Thời gian thực hiện */}
-                              <div className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200/70 bg-white hover:border-emerald-200 transition">
-                                <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0 mt-0.5">
-                                  <Calendar size={15} />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
-                                    Thời gian thực hiện
-                                  </span>
-                                  <div className="flex items-center flex-wrap gap-2 mt-0.5">
-                                    <span className="text-sm font-bold text-slate-800">
-                                      {formatDate(dStart) || "—"} → {formatDate(dEnd) || "—"}
-                                    </span>
-                                    {durationDays !== null && (
-                                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-bold">
-                                        {durationDays} ngày
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Thanh trạng thái tổng hợp: Giai đoạn, Trạng thái, Tiến độ */}
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
-                              <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
-                                <span className="text-[11px] font-semibold text-slate-500">Giai đoạn hiện tại</span>
-                                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${getStageBadgeClass(project.stage)}`}>
-                                  {project.stage || "Tiếp nhận"}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center justify-between sm:flex-col sm:items-start gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
-                                <span className="text-[11px] font-semibold text-slate-500">Trạng thái dự án</span>
-                                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${getStatusBadgeClass(project.status)}`}>
-                                  {getStatusLabel(project.status)}
-                                </span>
-                              </div>
-
-                              <div className="flex flex-col justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/60">
-                                <div className="flex items-center justify-between text-[11px]">
-                                  <span className="font-semibold text-slate-500">Tiến độ tổng thể</span>
-                                  <span className="font-extrabold text-blue-600">{project.progress || 0}%</span>
-                                </div>
-                                <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full transition-all duration-500 ${
-                                      (project.progress || 0) === 100 ? "bg-emerald-500" : "bg-blue-600"
-                                    }`}
-                                    style={{ width: `${project.progress || 0}%` }}
-                                  />
-                                </div>
-                                <span className="text-[10px] text-slate-400 font-medium">
-                                  {(project.plan || []).length} hạng mục kế hoạch • {sowCount} mục SOW
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </>
-                  )}
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${(project.progress || 0) === 100 ? "bg-emerald-500" : "bg-blue-600"}`}
+                      style={{ width: `${project.progress || 0}%` }}
+                    />
                   </div>
                 </div>
 
-                {/* SOW (Statement of Work) Table Card */}
-                <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
-                      <ListTodo size={18} className="text-blue-500" />
-                      <span>Bảng phạm vi công việc (SOW - Statement of Work)</span>
-                    </h3>
+                {/* KPI 2: THỜI GIAN */}
+                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-4 flex flex-col justify-between gap-1.5">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                      THỜI GIAN
+                    </span>
+                    <div className={`text-2xl font-extrabold mt-1 ${
+                      overdueDays > 0
+                        ? "text-red-600"
+                        : isFinishedOrCancelled
+                          ? "text-emerald-600"
+                          : "text-slate-900"
+                    }`}>
+                      {overdueDays > 0
+                        ? `+${overdueDays} ngày`
+                        : isFinishedOrCancelled
+                          ? getStatusLabel(project.status)
+                          : remainingDays !== null
+                            ? `Còn ${remainingDays} ngày`
+                            : "—"}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-medium truncate" title={`${formatDate(effStart) || "—"} → ${formatDate(effEnd) || "—"}`}>
+                    {plannedDays !== null ? `Kế hoạch ${plannedDays} ngày · ` : ""}
+                    {normStart || normEnd
+                      ? `${formatShortStart(normStart, normEnd)} → ${formatDate(effEnd) || "—"}`
+                      : "Chưa thiết lập mốc thời gian"}
+                  </div>
+                </div>
+
+                {/* KPI 3: KẾ HOẠCH */}
+                <div
+                  onClick={() => setActiveTab("plan")}
+                  className="bg-white rounded-2xl border border-slate-200/70 hover:border-blue-300 shadow-2xs p-4 flex flex-col justify-between gap-1.5 cursor-pointer transition"
+                  title="Bấm để mở tab Kế hoạch"
+                >
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                      KẾ HOẠCH
+                    </span>
+                    <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                      {totalPlanTasks}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-medium">
+                    hạng mục công việc
+                  </div>
+                </div>
+
+                {/* KPI 4: RỦI RO */}
+                <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-4 flex flex-col justify-between gap-1.5">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                      RỦI RO
+                    </span>
+                    <div className={`text-2xl font-extrabold mt-1 ${activeRisksCount > 0 ? "text-amber-600" : "text-slate-900"}`}>
+                      {riskList.length > 0 ? activeRisksCount : "—"}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1 flex-wrap">
+                    <span>
+                      {riskList.length === 0
+                        ? "Chưa ghi nhận"
+                        : activeRisksCount > 0
+                          ? `${activeRisksCount}/${riskList.length} đang theo dõi`
+                          : `${riskList.length} đã xử lý`}
+                    </span>
+                    <span>·</span>
                     <button
-                      onClick={handleStartEditSow}
-                      className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                      type="button"
+                      onClick={handleOpenRiskModal}
+                      className="text-blue-600 hover:text-blue-700 hover:underline font-semibold cursor-pointer"
                     >
-                      <Edit size={13} />
-                      <span>Cập nhật SOW</span>
+                      {riskList.length === 0 ? "+ Thêm" : "Quản lý"}
                     </button>
                   </div>
-                  
-                  <div className="overflow-x-auto border border-slate-200/60 rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider">
-                          <th className="w-12 py-3 px-4 text-center">STT</th>
-                          <th className="py-3 px-4">Hạng mục công việc</th>
-                          <th className="py-3 px-4">Mô tả chi tiết bàn giao</th>
-                          <th className="py-3 px-4 text-center">Trạng thái</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-slate-700">
-                        {getSowData(project).length > 0 ? (
-                          getSowData(project).map((sow, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50/50 transition">
-                              <td className="py-3 px-4 text-center font-mono font-medium text-slate-400">{idx + 1}</td>
-                              <td className="py-3 px-4 font-semibold text-slate-800">{sow.item}</td>
-                              <td className="py-3 px-4 text-slate-600 leading-relaxed">{sow.deliverable}</td>
-                              <td className="py-3 px-4 text-center">
-                                <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${getSowStatusClass(sow.status)}`}>
-                                  {sow.status}
-                                </span>
-                              </td>
-                            </tr>
-                          ))
-                        ) : (
-                          <tr>
-                            <td colSpan={4} className="py-10 text-center text-slate-400">
-                              <div className="flex flex-col items-center justify-center gap-2">
-                                <ListTodo size={28} className="text-slate-300 stroke-[1.5]" />
-                                <p className="text-xs font-semibold text-slate-600">Chưa có hạng mục phạm vi công việc nào</p>
-                                <p className="text-[11px] text-slate-400 max-w-sm">Dự án này chưa được thiết lập SOW. Nhấn vào nút bên dưới để thêm các hạng mục công việc và bàn giao chi tiết.</p>
-                                <button
-                                  type="button"
-                                  onClick={handleStartEditSow}
-                                  className="mt-1 px-3.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 font-bold rounded-lg text-xs transition cursor-pointer flex items-center gap-1.5"
-                                >
-                                  <Plus size={14} />
-                                  <span>Thiết lập SOW</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
+                </div>
+              </div>
+
+              {/* Row 3: Two-Column Main Content (Left 1/3: Thông tin chung + Mô tả dự án | Right 2/3: SOW) */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                {/* Left Column */}
+                <div className="lg:col-span-4 flex flex-col gap-4">
+                  {/* Card 1: Thông tin chung */}
+                  <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-5">
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="font-bold text-slate-900 text-sm">Thông tin chung</h3>
+                      <button
+                        type="button"
+                        onClick={handleStartEditDesc}
+                        className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 text-xs">
+                      <div className="py-2.5 flex items-start justify-between gap-4">
+                        <span className="text-slate-400 font-medium shrink-0">Khách hàng</span>
+                        <span className="font-bold text-slate-800 text-right leading-snug break-words">
+                          {project.customer || "Chưa chọn"}
+                        </span>
+                      </div>
+
+                      <div className="py-2.5 flex items-start justify-between gap-4">
+                        <span className="text-slate-400 font-medium shrink-0">
+                          {hasOpportunity && !hasContract ? "Cơ hội" : "Hợp đồng"}
+                        </span>
+                        <div className="text-right min-w-0">
+                          {hasContract ? (
+                            <span className="font-bold text-blue-600 leading-snug break-all block">
+                              {project.contractNo}
+                            </span>
+                          ) : hasOpportunity ? (
+                            <span className="font-bold text-amber-700 leading-snug break-words block">
+                              {project.opportunityCode ? `[${project.opportunityCode}] ` : ""}{project.opportunityName || ""}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 italic">Chưa gắn</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="py-2.5 flex items-start justify-between gap-4">
+                        <span className="text-slate-400 font-medium shrink-0">PM</span>
+                        <span className="font-bold text-slate-800 text-right leading-snug">
+                          {project.manager || "Chưa phân công"}
+                        </span>
+                      </div>
+
+                      <div className="py-2.5 flex items-start justify-between gap-4">
+                        <span className="text-slate-400 font-medium shrink-0">Thời gian</span>
+                        <span className="font-bold text-slate-800 text-right leading-snug whitespace-nowrap">
+                          {formatDate(effStart) || "—"} → {formatDate(effEnd) || "—"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card 2: Mô tả dự án */}
+                  <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-5 flex-1 flex flex-col">
+                    <div className="flex items-center justify-between mb-2.5">
+                      <h3 className="font-bold text-slate-900 text-sm">Mô tả dự án</h3>
+                      {!isEditingOnlyDesc && (
+                        <button
+                          type="button"
+                          onClick={handleStartQuickDesc}
+                          className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                        >
+                          Sửa
+                        </button>
+                      )}
+                    </div>
+
+                    {isEditingOnlyDesc ? (
+                      <div className="space-y-2.5 flex-1 flex flex-col">
+                        <textarea
+                          value={quickDescDraft}
+                          onChange={(e) => setQuickDescDraft(e.target.value)}
+                          rows={5}
+                          className="w-full flex-1 px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-xs bg-white text-slate-700 leading-relaxed resize-none"
+                          placeholder="Nhập mô tả chi tiết cho dự án..."
+                        />
+                        <div className="flex justify-end gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingOnlyDesc(false)}
+                            className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 font-semibold cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveQuickDesc}
+                            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold cursor-pointer"
+                          >
+                            Lưu
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className={`text-xs sm:text-[13px] leading-relaxed whitespace-pre-line ${project.description ? "text-slate-600" : "text-slate-400 italic"}`}>
+                        {project.description || "Chưa có mô tả chi tiết cho dự án này."}
+                      </p>
+                    )}
                   </div>
                 </div>
 
+                {/* Right Column: Phạm vi công việc (SOW) */}
+                <div className="lg:col-span-8 flex flex-col">
+                  <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs p-5 flex-1 flex flex-col">
+                    <div className="flex items-center justify-between gap-3 mb-3.5">
+                      <h3 className="font-bold text-slate-900 text-sm">Phạm vi công việc (SOW)</h3>
+                      <button
+                        type="button"
+                        onClick={handleStartEditSow}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>Thêm hạng mục</span>
+                      </button>
+                    </div>
+
+                    <div className="flex-1 max-h-[360px] overflow-y-auto overflow-x-auto border border-slate-200/70 rounded-xl scrollbar-thin">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 z-10">
+                          <tr className="bg-slate-50 border-b border-slate-200/80 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <th className="w-12 py-2.5 px-3 text-center">STT</th>
+                            <th className="py-2.5 px-3 min-w-[130px]">HẠNG MỤC</th>
+                            <th className="py-2.5 px-3 min-w-[150px]">BÀN GIAO</th>
+                            <th className="py-2.5 px-3 min-w-[110px]">PHỤ TRÁCH</th>
+                            <th className="py-2.5 px-3 min-w-[95px]">HẠN</th>
+                            <th className="py-2.5 px-3 min-w-[135px]">TRẠNG THÁI</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-slate-700">
+                          {Array.from({ length: minVisualRows }).map((_, idx) => {
+                            const sow = sowList[idx];
+                            if (!sow) {
+                              return (
+                                <tr
+                                  key={`empty-${idx}`}
+                                  onClick={handleStartEditSow}
+                                  className="hover:bg-slate-50/60 transition cursor-pointer h-[42px]"
+                                  title="Bấm để thêm hạng mục SOW"
+                                >
+                                  <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+                                  <td className="py-2.5 px-3"></td>
+                                  <td className="py-2.5 px-3"></td>
+                                  <td className="py-2.5 px-3"></td>
+                                  <td className="py-2.5 px-3"></td>
+                                  <td className="py-2.5 px-3"></td>
+                                </tr>
+                              );
+                            }
+
+                            return (
+                              <tr key={`sow-${idx}`} className="hover:bg-slate-50/70 transition">
+                                <td className="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">{idx + 1}</td>
+                                <td
+                                  onClick={handleStartEditSow}
+                                  className="py-2.5 px-3 font-bold text-slate-800 cursor-pointer hover:text-blue-600"
+                                  title="Bấm để chỉnh sửa SOW"
+                                >
+                                  {sow.item}
+                                </td>
+                                <td
+                                  onClick={handleStartEditSow}
+                                  className="py-2.5 px-3 text-slate-600 leading-snug cursor-pointer"
+                                >
+                                  {sow.deliverable || <span className="text-slate-300">—</span>}
+                                </td>
+                                <td
+                                  onClick={handleStartEditSow}
+                                  className="py-2.5 px-3 cursor-pointer"
+                                  title="Bấm để gán người phụ trách"
+                                >
+                                  {sow.assignee ? (
+                                    <span className="font-medium text-slate-700">{sow.assignee}</span>
+                                  ) : (
+                                    <span className="text-slate-400 hover:text-blue-600">[Chưa gán]</span>
+                                  )}
+                                </td>
+                                <td
+                                  onClick={handleStartEditSow}
+                                  className="py-2.5 px-3 cursor-pointer whitespace-nowrap"
+                                  title="Bấm để đặt hạn bàn giao"
+                                >
+                                  {sow.dueDate ? (
+                                    <span className="font-medium text-slate-700">{formatDate(sow.dueDate)}</span>
+                                  ) : (
+                                    <span className="text-slate-400 hover:text-blue-600">[Chưa đặt]</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3">
+                                  <select
+                                    value={sow.status || "Chưa triển khai"}
+                                    onChange={(e) => handleInlineSowFieldChange(idx, "status", e.target.value)}
+                                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border outline-none cursor-pointer transition ${getSowStatusClass(sow.status)}`}
+                                  >
+                                    <option value="Chưa triển khai" className="bg-white text-slate-800">Chưa triển khai</option>
+                                    <option value="Đang triển khai" className="bg-white text-slate-800">Đang triển khai</option>
+                                    <option value="Đang xử lý" className="bg-white text-slate-800">Đang xử lý</option>
+                                    <option value="Đang mua sắm" className="bg-white text-slate-800">Đang mua sắm</option>
+                                    <option value="Đã hoàn thành" className="bg-white text-slate-800">Đã hoàn thành</option>
+                                  </select>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="mt-3 text-[11px] text-slate-400 font-medium">
+                      Tiến độ {project.progress || 0}% đang tính theo kế hoạch ({totalPlanTasks} hạng mục), không theo SOW.
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Right Column: Implementation Notes */}
-              <div className="space-y-6">
-                
-                {/* Implementation Notes Card */}
-                <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-slate-800 text-base flex items-center gap-2">
-                      <AlertCircle size={18} className="text-amber-500" />
-                      <span>Chú ý khi triển khai</span>
-                    </h3>
-                    {!isEditingNotes && (
-                      <button
-                        onClick={handleStartEditNotes}
-                        className="flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 transition cursor-pointer"
-                      >
-                        <Edit size={13} />
-                        <span>Sửa</span>
-                      </button>
-                    )}
-                  </div>
-                  
-                  {isEditingNotes ? (
-                    <div className="space-y-3 pt-1">
-                      <textarea
-                        value={editedNotesRaw}
-                        onChange={(e) => setEditedNotesRaw(e.target.value)}
-                        rows={6}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white resize-none"
-                        placeholder="Mỗi dòng nhập vào là một dòng ghi chú khi triển khai..."
-                      />
-                      <div className="flex justify-end gap-2 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingNotes(false)}
-                          className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                        >
-                          Hủy
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSaveNotes}
-                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold cursor-pointer"
-                        >
-                          Lưu lại
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-3.5">
-                      {getImplementationNotes(project).map((note, idx) => (
-                        <div key={idx} className="flex gap-2.5 items-start text-xs">
-                          <span className="mt-1 w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-                          <p className="text-slate-600 leading-relaxed font-medium">{note}</p>
-                        </div>
-                      ))}
-                    </div>
+              {/* Row 4: Full-Width Highlight Card - Chú ý khi triển khai */}
+              <div className="bg-amber-50/75 border border-amber-200/80 rounded-2xl px-5 py-4">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-bold text-amber-950 text-xs sm:text-[13px]">
+                    Chú ý khi triển khai
+                  </h3>
+                  {!isEditingNotes && (
+                    <button
+                      type="button"
+                      onClick={handleStartEditNotes}
+                      className="text-xs font-semibold text-amber-700 hover:text-amber-950 hover:underline cursor-pointer"
+                    >
+                      Sửa
+                    </button>
                   )}
                 </div>
 
+                {isEditingNotes ? (
+                  <div className="space-y-2.5">
+                    <textarea
+                      value={editedNotesRaw}
+                      onChange={(e) => setEditedNotesRaw(e.target.value)}
+                      rows={4}
+                      className="w-full px-3 py-2 border border-amber-300 rounded-xl outline-none focus:ring-2 focus:ring-amber-400/30 text-xs bg-white text-slate-700 resize-none"
+                      placeholder="Mỗi dòng nhập vào là một lưu ý khi triển khai..."
+                    />
+                    <div className="flex justify-end gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingNotes(false)}
+                        className="px-3 py-1.5 border border-amber-300 rounded-lg hover:bg-amber-100/60 text-amber-900 font-semibold cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveNotes}
+                        className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold cursor-pointer"
+                      >
+                        Lưu lại
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <ul className="space-y-1.5 text-xs text-amber-950/85">
+                    {getImplementationNotes(project).map((note, idx) => (
+                      <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                        <span className="mt-1.5 w-1 h-1 rounded-full bg-amber-800/70 shrink-0" />
+                        <span>{note}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
-
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* TAB 1: PLAN */}
         {activeTab === "plan" && (
@@ -7273,7 +7176,7 @@ export default function ProjectDetailPage() {
       {/* SOW Modal Popup Dialog */}
       {isSowModalOpen && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] overflow-y-auto">
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
               <h2 className="text-sm font-bold text-slate-800">Cập nhật phạm vi công việc (SOW)</h2>
@@ -7296,49 +7199,73 @@ export default function ProjectDetailPage() {
               ) : (
                 <div className="space-y-3">
                   {editedSows.map((sow, idx) => (
-                    <div key={idx} className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200/60 relative group">
-                      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3">
-                        <div className="md:col-span-4">
-                          <label className="block text-[9px] font-bold text-slate-450 uppercase mb-1">Hạng mục công việc</label>
+                    <div key={idx} className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200/70 relative group">
+                      <div className="w-6 pt-5 text-center font-mono text-xs font-bold text-slate-400 shrink-0">
+                        {idx + 1}
+                      </div>
+                      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                        <div className="md:col-span-3">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Hạng mục *</label>
                           <input
                             type="text"
                             required
                             value={sow.item}
                             onChange={(e) => handleSowInputChange(idx, 'item', e.target.value)}
-                            placeholder="Tên hạng mục..."
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
-                          />
-                        </div>
-                        <div className="md:col-span-5">
-                          <label className="block text-[9px] font-bold text-slate-450 uppercase mb-1">Mô tả bàn giao chi tiết</label>
-                          <input
-                            type="text"
-                            required
-                            value={sow.deliverable}
-                            onChange={(e) => handleSowInputChange(idx, 'deliverable', e.target.value)}
-                            placeholder="Mô tả sản phẩm bàn giao..."
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+                            placeholder="VD: Khảo sát..."
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
                           />
                         </div>
                         <div className="md:col-span-3">
-                          <label className="block text-[9px] font-bold text-slate-450 uppercase mb-1">Trạng thái</label>
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Bàn giao</label>
+                          <input
+                            type="text"
+                            value={sow.deliverable}
+                            onChange={(e) => handleSowInputChange(idx, 'deliverable', e.target.value)}
+                            placeholder="VD: Tài liệu khảo sát..."
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Phụ trách</label>
+                          <select
+                            value={sow.assignee || ""}
+                            onChange={(e) => handleSowInputChange(idx, 'assignee', e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
+                          >
+                            <option value="">-- Chưa gán --</option>
+                            {staffList.map((st) => (
+                              <option key={st.id} value={st.ten_nhan_su}>{st.ten_nhan_su}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Hạn</label>
+                          <input
+                            type="date"
+                            value={normalizeDateInput(sow.dueDate)}
+                            onChange={(e) => handleSowInputChange(idx, 'dueDate', e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Trạng thái</label>
                           <select
                             value={sow.status}
                             onChange={(e) => handleSowInputChange(idx, 'status', e.target.value)}
-                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
                           >
-                            <option value="Đã hoàn thành">Đã hoàn thành</option>
+                            <option value="Chưa triển khai">Chưa triển khai</option>
                             <option value="Đang triển khai">Đang triển khai</option>
                             <option value="Đang xử lý">Đang xử lý</option>
                             <option value="Đang mua sắm">Đang mua sắm</option>
-                            <option value="Chưa triển khai">Chưa triển khai</option>
+                            <option value="Đã hoàn thành">Đã hoàn thành</option>
                           </select>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleRemoveSowRow(idx)}
-                        className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition mt-4 cursor-pointer"
+                        className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition mt-5 cursor-pointer"
                         title="Xóa hạng mục"
                       >
                         <Trash2 size={14} />
@@ -7371,6 +7298,350 @@ export default function ProjectDetailPage() {
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs transition cursor-pointer"
                 >
                   Lưu thay đổi SOW
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PROJECT INFO MODAL (Sửa thông tin chung & mốc thời gian) */}
+      {isEditingDesc && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+              <h2 className="text-sm font-bold text-slate-800">Chỉnh sửa thông tin dự án</h2>
+              <button
+                type="button"
+                onClick={() => setIsEditingDesc(false)}
+                className="p-1 hover:bg-slate-100 rounded-lg text-slate-500 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              {/* Row 1: Project Name & Code */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-8">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Tên dự án <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={editedName}
+                    onChange={(e) => setEditedName(e.target.value)}
+                    placeholder="Nhập tên dự án..."
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white font-medium"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Mã dự án</label>
+                  <input
+                    type="text"
+                    value={editedCode}
+                    onChange={(e) => setEditedCode(e.target.value)}
+                    placeholder="VD: TT03-PJ-0991"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white font-mono uppercase font-semibold text-blue-700"
+                  />
+                </div>
+              </div>
+
+              {/* Row 2: Description */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Mô tả dự án</label>
+                <textarea
+                  value={editedDesc}
+                  onChange={(e) => setEditedDesc(e.target.value)}
+                  rows={3}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white resize-none"
+                  placeholder="Nhập mô tả chi tiết của dự án..."
+                />
+              </div>
+
+              {/* Row 3: Customer & PM */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Khách hàng</label>
+                  <CustomerSearchSelect
+                    value={editedCustomerId}
+                    valueKey="id"
+                    onChange={(val, cust) => handleCustomerSelect(val, cust)}
+                    customers={customerList}
+                    placeholder="-- Tìm và chọn khách hàng --"
+                    className="w-full text-xs"
+                    size="sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Chủ nhiệm dự án (PM)</label>
+                  <StaffSearchSelect
+                    value={editedManager}
+                    valueKey="name"
+                    onChange={(val) => setEditedManager(val)}
+                    staffList={staffList}
+                    placeholder="-- Tìm và chọn PM --"
+                    className="w-full text-xs"
+                    size="sm"
+                  />
+                </div>
+              </div>
+
+              {/* Row 4: Contract vs Opportunity */}
+              <div className="space-y-2 p-3 bg-slate-50/70 border border-slate-200/80 rounded-xl">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <label className="text-xs font-semibold text-slate-700">Liên kết dự án từ (chọn 1 trong 2)</label>
+                  <div className="inline-flex items-center bg-white p-1 rounded-lg border border-slate-200 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditLinkSource("contract");
+                        setEditedOpportunityId("");
+                        setEditedOpportunityCode("");
+                        setEditedOpportunityName("");
+                        const list = customerContracts.length > 0 ? customerContracts : allContracts;
+                        const c = list.find(item => item.id === editedContractId);
+                        if (c) {
+                          const nextCode = c.project_id || c.code || c.contract_no;
+                          if (nextCode) setEditedCode(nextCode);
+                        }
+                      }}
+                      className={`px-2.5 py-1 text-xs font-bold rounded-md transition cursor-pointer ${
+                        editLinkSource === "contract" ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      Hợp đồng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditLinkSource("opportunity");
+                        setEditedContractId("");
+                        setEditedContractNo("");
+                        const o = customerOpportunities.find(item => item.id === editedOpportunityId);
+                        if (o && o.code) setEditedCode(o.code);
+                      }}
+                      className={`px-2.5 py-1 text-xs font-bold rounded-md transition cursor-pointer ${
+                        editLinkSource === "opportunity" ? "bg-amber-600 text-white" : "text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      Cơ hội
+                    </button>
+                  </div>
+                </div>
+
+                {editLinkSource === "contract" ? (
+                  <select
+                    value={editedContractId || ""}
+                    onChange={(e) => handleContractSelect(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
+                  >
+                    <option value="">-- Không gắn hợp đồng --</option>
+                    {(customerContracts.length > 0 ? customerContracts : allContracts).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.contract_no || c.code} {c.project_id ? `(Project ID: ${c.project_id})` : ""} - {c.service || c.name || c.customer || "Hợp đồng"}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={editedOpportunityId || ""}
+                    onChange={(e) => handleOpportunitySelect(e.target.value)}
+                    disabled={customerOpportunities.length === 0}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500 text-xs bg-white cursor-pointer font-medium disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {customerOpportunities.length === 0 ? "-- Không có cơ hội cho khách hàng này --" : "-- Chọn cơ hội liên kết --"}
+                    </option>
+                    {customerOpportunities.map((o) => (
+                      <option key={o.id} value={o.id}>[{o.code}] {o.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {/* Row 5: Start & End Dates */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Ngày bắt đầu dự án</label>
+                  <input
+                    type="date"
+                    value={editedStartDate}
+                    onChange={(e) => setEditedStartDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Ngày kết thúc dự kiến</label>
+                  <input
+                    type="date"
+                    value={editedEndDate}
+                    onChange={(e) => setEditedEndDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white"
+                  />
+                </div>
+              </div>
+
+              {/* Row 6: Stage & Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Giai đoạn</label>
+                  <select
+                    value={editedStage}
+                    onChange={(e) => setEditedStage(e.target.value as ProjectStage)}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
+                  >
+                    {PROJECT_STAGE_OPTIONS.map((stg) => (
+                      <option key={stg} value={stg}>{stg}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Trạng thái</label>
+                  <select
+                    value={editedStatus}
+                    onChange={(e) => setEditedStatus(e.target.value as Project["status"])}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white cursor-pointer font-medium"
+                  >
+                    {PROJECT_STATUS_OPTIONS.map((opt) => {
+                      const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
+                      return (
+                        <option key={opt.value} value={opt.value} disabled={isDisabled}>
+                          {opt.label}{isDisabled ? " (Cần 100%)" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingDesc(false)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDesc}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs transition cursor-pointer"
+                >
+                  Lưu thay đổi
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RISKS MODAL POPUP */}
+      {isRiskModalOpen && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+              <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <AlertTriangle size={16} className="text-amber-500" />
+                <span>Quản lý rủi ro dự án</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsRiskModalOpen(false)}
+                className="p-1 hover:bg-slate-100 rounded-lg text-slate-500 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              {editedRisks.length === 0 ? (
+                <div className="py-8 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
+                  Chưa có rủi ro nào được ghi nhận. Nhấn &quot;+ Thêm rủi ro&quot; bên dưới để bổ sung.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {editedRisks.map((risk, idx) => (
+                    <div key={risk.id || idx} className="flex items-start gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200/70">
+                      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                        <div className="md:col-span-4">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Nội dung rủi ro *</label>
+                          <input
+                            type="text"
+                            value={risk.title}
+                            onChange={(e) => handleRiskChange(idx, "title", e.target.value)}
+                            placeholder="VD: Chậm bàn giao hạ tầng..."
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="md:col-span-4">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Phương án xử lý</label>
+                          <input
+                            type="text"
+                            value={risk.mitigation || ""}
+                            onChange={(e) => handleRiskChange(idx, "mitigation", e.target.value)}
+                            placeholder="Biện pháp giảm thiểu..."
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Mức độ</label>
+                          <select
+                            value={risk.severity}
+                            onChange={(e) => handleRiskChange(idx, "severity", e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+                          >
+                            <option value="Thấp">Thấp</option>
+                            <option value="Trung bình">Trung bình</option>
+                            <option value="Cao">Cao</option>
+                          </select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase mb-1">Trạng thái</label>
+                          <select
+                            value={risk.status}
+                            onChange={(e) => handleRiskChange(idx, "status", e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white focus:outline-none"
+                          >
+                            <option value="Đang theo dõi">Đang theo dõi</option>
+                            <option value="Đã xử lý">Đã xử lý</option>
+                          </select>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRiskRow(idx)}
+                        className="p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition mt-5 cursor-pointer"
+                        title="Xóa rủi ro"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAddRiskRow}
+                className="w-full py-2 border-2 border-dashed border-slate-200 hover:border-blue-400 hover:bg-slate-50 text-slate-500 hover:text-blue-600 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <Plus size={14} />
+                <span>Thêm rủi ro</span>
+              </button>
+
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsRiskModalOpen(false)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveRisks}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs transition cursor-pointer"
+                >
+                  Lưu rủi ro
                 </button>
               </div>
             </div>
