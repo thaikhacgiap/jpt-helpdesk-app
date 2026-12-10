@@ -15,6 +15,8 @@ import {
 import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import { fetchCustomers } from "@/lib/customer-operations";
+import { safeTicketInsert, safeTicketUpdate } from "@/lib/ticket-operations";
+import { getCurrentUser } from "@/lib/auth-operations";
 import { withCache, invalidateCache } from "@/lib/cache";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
@@ -47,6 +49,7 @@ interface Task {
   startDate: string;
   endDate: string;
   status: string;
+  progress?: number;
   notes: string;
   orderIndex: number;
 }
@@ -394,6 +397,7 @@ export default function MaintenancePage() {
   const [isStatusDropdownOpen, setIsStatusDropdownOpen] = useState(false);
   const statusDropdownRef = useRef<HTMLDivElement>(null);
   const [customerFilter, setCustomerFilter] = useState("All");
+  const [creatorFilter, setCreatorFilter] = useState("All");
   const [timeScale, setTimeScale] = useState<"day" | "week" | "month">("month");
   const [sortField, setSortField] = useState<"customer" | "customer_short" | "created_at" | null>(null);
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
@@ -692,7 +696,7 @@ export default function MaintenancePage() {
   };
 
   const totalTableWidth = useMemo(() => {
-    let sum = colWidths.actions || 85;
+    let sum = 52 + (colWidths.actions || 85); // 52px cho cột STT đầu bảng
     for (const key of columnOrder) {
       if (visibleColumns[key]) {
         sum += Number(colWidths[key]) || DEFAULT_MAINTENANCE_COL_WIDTHS[key] || 120;
@@ -874,6 +878,7 @@ export default function MaintenancePage() {
 
   const handleCreateOpen = () => {
     setEditingPlan(null);
+    const currentUser = getCurrentUser();
     setForm({
       customerId: "",
       customerShortName: "",
@@ -881,7 +886,7 @@ export default function MaintenancePage() {
       totalPeriods: 12,
       status: "New",
       notes: "",
-      creatorName: staffList[0]?.ten_nhan_su || "Admin",
+      creatorName: currentUser?.name || staffList[0]?.ten_nhan_su || "Admin",
     });
     setFilteredContracts([]);
     setIsModalOpen(true);
@@ -927,24 +932,31 @@ export default function MaintenancePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.customerId) return;
+    if (!form.customerId) {
+      alert("Vui lòng chọn khách hàng trước khi lưu kế hoạch bảo trì.");
+      return;
+    }
     setSubmitting(true);
     try {
       const custObj = customers.find(c => c.id === form.customerId);
       const contrObj = filteredContracts.find(c => c.id === form.contractId) || allContracts.find(c => c.id === form.contractId);
+      const nowIso = new Date().toISOString();
 
       const payload: any = {
         title: `Kế hoạch bảo trì - ${custObj?.name || "Khách hàng"}`,
         description: form.notes,
-        customer_id: form.customerId,
+        customer_id: form.customerId || null,
         customer_name: custObj?.name || null,
         contract_id: form.contractId || null,
         contract_no: contrObj?.contract_no || contrObj?.code || contrObj?.name || null,
         project_id: contrObj?.project_id || null,
-        hold_time: String(form.totalPeriods),
-        tt_status: form.status,
+        hold_time: String(form.totalPeriods || 1),
+        tt_status: form.status || "New",
         creator_name: form.creatorName || null,
+        updated_at: nowIso,
       };
+
+      let saveError: any = null;
 
       if (editingPlan) {
         let existingRemarkObj: any = {};
@@ -957,16 +969,16 @@ export default function MaintenancePage() {
           ...existingRemarkObj,
           customer_short_name: form.customerShortName.trim(),
           notes: form.notes.trim(),
+          project_id: contrObj?.project_id || existingRemarkObj?.project_id || "",
+          creator_name: form.creatorName || existingRemarkObj?.creator_name || "",
         };
         payload.remark = JSON.stringify(updatedRemark);
 
-        await supabase
-          .from("tickets")
-          .update(payload)
-          .eq("id", editingPlan.id);
+        const res = await safeTicketUpdate(editingPlan.id, payload);
+        saveError = res.error;
       } else {
         const ticketId = await generateNextMaintenanceId();
-        const todayStr = new Date().toISOString().substring(0, 10);
+        const todayStr = nowIso.substring(0, 10);
         const remarkData = {
           config: {
             interval: "monthly",
@@ -977,19 +989,27 @@ export default function MaintenancePage() {
           recommendations: {},
           customer_short_name: form.customerShortName.trim(),
           notes: form.notes.trim(),
+          project_id: contrObj?.project_id || "",
+          creator_name: form.creatorName || "",
         };
 
-        await supabase
-          .from("tickets")
-          .insert([{
-            ...payload,
-            ticket_id: ticketId,
-            tt_type: "Maintenance",
-            start_time: new Date().toISOString(),
-            sla_time: "1",
-            progress: "0%",
-            remark: JSON.stringify(remarkData),
-          }]);
+        const res = await safeTicketInsert({
+          ...payload,
+          ticket_id: ticketId,
+          tt_type: "Maintenance",
+          start_time: nowIso,
+          created_at: nowIso,
+          sla_time: "1",
+          progress: "0%",
+          remark: JSON.stringify(remarkData),
+        });
+        saveError = res.error;
+      }
+
+      if (saveError) {
+        console.error("Error saving maintenance plan:", saveError);
+        alert("Không thể lưu kế hoạch bảo trì: " + (saveError.message || "Lỗi không xác định"));
+        return;
       }
 
       invalidateCache("maintenance");
@@ -1007,9 +1027,10 @@ export default function MaintenancePage() {
         creatorName: "",
       });
       setFilteredContracts([]);
-      loadTickets();
-    } catch (err) {
+      await loadTickets(true);
+    } catch (err: any) {
       console.error("Error saving plan:", err);
+      alert("Lỗi khi lưu kế hoạch bảo trì: " + (err?.message || "Không xác định"));
     } finally {
       setSubmitting(false);
     }
@@ -1055,10 +1076,41 @@ export default function MaintenancePage() {
     return undefined;
   };
 
+  const getPlanCreatorName = (t: any): string => {
+    const direct = (t.creator_name || t.created_by || t.user_name || "").trim();
+    if (direct) return direct;
+    if (t.remark) {
+      try {
+        const parsed = typeof t.remark === "string" ? JSON.parse(t.remark) : t.remark;
+        if (parsed?.creator_name) return String(parsed.creator_name).trim();
+      } catch {}
+    }
+    return "";
+  };
+
+  const creatorOptions = useMemo(() => {
+    const countMap = new Map<string, number>();
+    tickets.forEach((t) => {
+      const name = getPlanCreatorName(t);
+      if (name) {
+        countMap.set(name, (countMap.get(name) || 0) + 1);
+      }
+    });
+    return Array.from(countMap.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name, "vi"));
+  }, [tickets]);
+
   const getPlanProjectId = (t: any): string => {
     const contr = getLinkedContract(t);
     if (contr?.project_id) return contr.project_id.trim();
     if (t.project_id) return String(t.project_id).trim();
+    if (t.remark) {
+      try {
+        const parsed = typeof t.remark === "string" ? JSON.parse(t.remark) : t.remark;
+        if (parsed?.project_id) return String(parsed.project_id).trim();
+      } catch {}
+    }
     const notes = getPlanNotes(t);
     const pjMatch = notes.match(/\b([A-Z]{2,4}\d*-PJ-\d{3,5})\b/i);
     if (pjMatch) return pjMatch[1].toUpperCase();
@@ -1129,7 +1181,8 @@ export default function MaintenancePage() {
       const expiryMatch = !term || formatContractDateVN(getPlanExpiryDate(t)).toLowerCase().includes(term);
       const notesText = getPlanNotes(t).toLowerCase();
       const notesMatch = !term || notesText.includes(term);
-      const creatorMatch = !term || (t.creator_name || t.created_by || t.user_name || "")?.toLowerCase().includes(term);
+      const creatorNameVal = getPlanCreatorName(t);
+      const creatorMatch = !term || creatorNameVal.toLowerCase().includes(term);
       const execSummary = getPlanExecutionSummary(t);
       const execMatch = !term ||
         execSummary.executionLabel.toLowerCase().includes(term) ||
@@ -1157,8 +1210,9 @@ export default function MaintenancePage() {
       }
 
       const matchesCustomer = !customerFilter || customerFilter === "All" || customerFilter === "" || t.customer_id === customerFilter || (t.customer?.name === customerFilter) || (t.customer_name === customerFilter);
+      const matchesCreator = !creatorFilter || creatorFilter === "All" || creatorNameVal.toLowerCase() === creatorFilter.toLowerCase();
 
-      return matchesSearch && matchesStatus && matchesCustomer;
+      return matchesSearch && matchesStatus && matchesCustomer && matchesCreator;
     });
 
     if (sortField === "customer") {
@@ -1184,7 +1238,7 @@ export default function MaintenancePage() {
     }
 
     return list;
-  }, [tickets, search, statusFilter, customerFilter, sortField, sortOrder, allContracts]);
+  }, [tickets, search, statusFilter, customerFilter, creatorFilter, sortField, sortOrder, allContracts]);
 
   const getTimelineYears = () => {
     const curYear = new Date().getFullYear();
@@ -1811,16 +1865,40 @@ export default function MaintenancePage() {
               allValue="All"
               allLabel="Tất cả khách hàng"
               placeholder="Tất cả khách hàng"
-              isSmall={true}
+              size="sm"
             />
           </div>
 
+          {/* Creator Filter */}
+          <div className="relative flex items-center">
+            <User size={13} className="absolute left-3 text-slate-400 pointer-events-none" />
+            <select
+              value={creatorFilter}
+              onChange={(e) => setCreatorFilter(e.target.value)}
+              className={`h-9 pl-8 pr-7 text-xs rounded-lg border outline-none appearance-none cursor-pointer transition bg-white shadow-2xs max-w-[200px] truncate ${
+                creatorFilter !== "All"
+                  ? "border-blue-400 text-blue-700 font-semibold bg-blue-50/40"
+                  : "border-slate-200 text-slate-700 hover:border-slate-300"
+              }`}
+              title="Lọc theo người tạo"
+            >
+              <option value="All">Tất cả người tạo</option>
+              {creatorOptions.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.count})
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} className="absolute right-2.5 text-slate-400 pointer-events-none" />
+          </div>
+
           {/* Clear Filters Button */}
-          {(statusFilter.length > 0 || (customerFilter && customerFilter !== "All") || search) && (
+          {(statusFilter.length > 0 || (customerFilter && customerFilter !== "All") || (creatorFilter && creatorFilter !== "All") || search) && (
             <button
               onClick={() => {
                 setStatusFilter([]);
                 setCustomerFilter("All");
+                setCreatorFilter("All");
                 setSearch("");
               }}
               className="h-9 px-2.5 flex items-center gap-1 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg border border-red-200 transition cursor-pointer"
@@ -2023,6 +2101,13 @@ export default function MaintenancePage() {
               >
               <thead className="bg-slate-50 border-b border-slate-200 sticky top-0 z-20 shadow-[0_1px_2px_rgba(0,0,0,0.05)]">
                 <tr className="text-xs text-slate-500 font-medium text-left">
+                  {/* Fixed Leading STT Column */}
+                  <th
+                    style={{ width: "52px", minWidth: "52px", maxWidth: "52px" }}
+                    className="px-2 py-2.5 text-center border-r border-slate-200 select-none bg-slate-50 text-xs font-semibold text-slate-500"
+                  >
+                    STT
+                  </th>
                   {/* Dynamic Draggable & Resizable Column Headers */}
                   {columnOrder.map((colKey) => {
                     if (!visibleColumns[colKey]) return null;
@@ -2105,16 +2190,16 @@ export default function MaintenancePage() {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={visibleCount + 1} className="py-12 text-center text-slate-400">
+                    <td colSpan={visibleCount + 2} className="py-12 text-center text-slate-400">
                       <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                       Đang tải...
                     </td>
                   </tr>
                 ) : filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={visibleCount + 1} className="py-14 text-center text-slate-400">
+                    <td colSpan={visibleCount + 2} className="py-14 text-center text-slate-400">
                       <Wrench size={36} className="mx-auto mb-2 opacity-20" />
-                      <p className="text-sm">{search || statusFilter.length > 0 || customerFilter !== "All" ? "Không tìm thấy kết quả phù hợp bộ lọc" : "Chưa có kế hoạch bảo trì nào"}</p>
+                      <p className="text-sm">{search || statusFilter.length > 0 || customerFilter !== "All" || creatorFilter !== "All" ? "Không tìm thấy kết quả phù hợp bộ lọc" : "Chưa có kế hoạch bảo trì nào"}</p>
                       <button onClick={handleCreateOpen} className="mt-3 text-blue-500 text-sm hover:underline cursor-pointer">
                         + Tạo kế hoạch đầu tiên
                       </button>
@@ -2129,6 +2214,13 @@ export default function MaintenancePage() {
                     const execSummary = getPlanExecutionSummary(t);
                     return (
                       <tr key={t.id || i} className="border-t border-slate-100 hover:bg-slate-50 transition">
+                        {/* Fixed Leading STT Cell */}
+                        <td
+                          style={{ width: "52px", minWidth: "52px", maxWidth: "52px" }}
+                          className="px-2 py-2.5 text-center font-mono text-xs font-medium text-slate-500 border-r border-b border-slate-200"
+                        >
+                          {i + 1}
+                        </td>
                         {columnOrder.map((colKey) => {
                           if (!visibleColumns[colKey]) return null;
                           const w = colWidths[colKey] || DEFAULT_MAINTENANCE_COL_WIDTHS[colKey] || 120;
@@ -2262,7 +2354,7 @@ export default function MaintenancePage() {
                                 </td>
                               );
                             case "creator":
-                              const creatorStr = t.creator_name || t.created_by || t.user_name || "—";
+                              const creatorStr = getPlanCreatorName(t) || "—";
                               return (
                                 <td 
                                   key="creator" 
