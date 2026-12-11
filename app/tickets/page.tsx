@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useRouter, usePathname } from "next/navigation";
+import Link from "next/link";
 import MainLayout from "@/components/layout/main-layout";
 import TicketFormModal from "./ticket-form-modal";
 import { fetchTickets, deleteTicket, getTicketRequestCode, getTicketRequestStatus, syncAllTicketRequestStatuses } from "@/lib/ticket-operations";
@@ -1624,11 +1625,16 @@ export default function TicketsPage() {
           <td
             key="ticket_id"
             style={{ width: `${colWidths.ticket_id}px`, minWidth: `${colWidths.ticket_id}px` }}
-            className="px-3 py-2 text-teal-600 cursor-pointer whitespace-nowrap truncate hover:underline hover:text-teal-800 text-sm font-normal border-b border-slate-200"
-            onClick={() => router.push(`/tickets/${ticket.id}`)}
+            className="px-3 py-2 whitespace-nowrap truncate text-sm font-normal border-b border-slate-200"
             title={ticket.ticket_id}
           >
-            {ticket.ticket_id}
+            <Link
+              href={`/tickets/${ticket.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="block w-full truncate text-teal-600 hover:underline hover:text-teal-800 cursor-pointer"
+            >
+              {ticket.ticket_id}
+            </Link>
           </td>
         );
 
@@ -1643,17 +1649,14 @@ export default function TicketsPage() {
               const reqCode = getTicketRequestCode(ticket as any);
               if (!reqCode) return <span className="text-slate-400">—</span>;
               return (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    router.push(`/requests?search=${reqCode}`);
-                  }}
+                <Link
+                  href={`/requests?search=${encodeURIComponent(reqCode)}`}
+                  onClick={(e) => e.stopPropagation()}
                   className="inline-flex items-center gap-1 font-mono text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-semibold hover:bg-blue-100 hover:text-blue-800 transition cursor-pointer"
                   title={`Xem chi tiết yêu cầu: ${reqCode}`}
                 >
                   <span>{reqCode}</span>
-                </button>
+                </Link>
               );
             })()}
           </td>
@@ -1670,20 +1673,22 @@ export default function TicketsPage() {
               const reqStatus = getTicketStatus(ticket);
               const reqCode = getTicketRequestCode(ticket as any);
               if (!reqStatus) return <span className="text-slate-400">—</span>;
+              if (!reqCode) {
+                return (
+                  <span className="inline-block text-left" title={`Trạng thái yêu cầu: ${reqStatus}`}>
+                    {renderRequestStatusBadge(reqStatus)}
+                  </span>
+                );
+              }
               return (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    if (reqCode) {
-                      e.stopPropagation();
-                      router.push(`/requests?search=${reqCode}`);
-                    }
-                  }}
-                  className={`inline-block text-left ${reqCode ? "cursor-pointer transition-transform hover:scale-105 active:scale-95" : ""}`}
-                  title={reqCode ? `Xem chi tiết yêu cầu: ${reqCode} (${reqStatus})` : `Trạng thái yêu cầu: ${reqStatus}`}
+                <Link
+                  href={`/requests?search=${encodeURIComponent(reqCode)}`}
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-block text-left cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                  title={`Xem chi tiết yêu cầu: ${reqCode} (${reqStatus})`}
                 >
                   {renderRequestStatusBadge(reqStatus)}
-                </button>
+                </Link>
               );
             })()}
           </td>
@@ -1697,7 +1702,13 @@ export default function TicketsPage() {
             className="px-3 py-2 text-slate-800 font-normal truncate whitespace-nowrap text-sm border-b border-slate-200"
             title={ticket.title}
           >
-            {ticket.title}
+            <Link
+              href={`/tickets/${ticket.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="block w-full truncate text-slate-800 hover:text-teal-700 hover:underline cursor-pointer"
+            >
+              {ticket.title}
+            </Link>
           </td>
         );
 
@@ -2794,13 +2805,14 @@ export default function TicketsPage() {
                       {/* Actions */}
                       <td style={{ width: `${colWidths.actions}px`, minWidth: `${colWidths.actions}px` }} className={`px-2 py-2 whitespace-nowrap border-b border-slate-200 ${isSelectedRow ? "bg-[#FEF3C7]" : ""}`}>
                         <div className="flex items-center justify-center gap-1 text-slate-400">
-                          <button
-                            className="hover:text-teal-600 transition p-1.5 rounded-lg hover:bg-teal-50"
-                            title="Chỉnh sửa"
-                            onClick={() => router.push(`/tickets/${ticket.id}`)}
+                          <Link
+                            href={`/tickets/${ticket.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="hover:text-teal-600 transition p-1.5 rounded-lg hover:bg-teal-50 inline-flex items-center justify-center"
+                            title="Chỉnh sửa (Chuột phải để mở tab mới)"
                           >
                             <Pencil size={13} />
-                          </button>
+                          </Link>
                           <button 
                             onClick={(e) => {
                               e.stopPropagation();
