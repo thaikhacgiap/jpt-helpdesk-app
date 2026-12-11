@@ -9,12 +9,14 @@ import { fetchTickets, deleteTicket, getTicketRequestCode, getTicketRequestStatu
 import { fetchAllAvailableRequests } from "@/components/common/request-search-select";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
+import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
+import { getCurrentUser } from "@/lib/auth-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import ContractSearchSelect from "@/components/common/contract-search-select";
 import {
   Plus, Trash2, Search, ChevronDown, Pencil, MoreVertical, X,
   Download, SlidersHorizontal, RotateCcw, Settings, ChevronLeft, ChevronRight,
-  Ticket, GripVertical, Layout, Calendar, Building2, User, FileText, Check,
+  Ticket, GripVertical, Layout, Calendar, Building2, User, UserCheck, FileText, Check,
   Lock, Unlock
 } from "lucide-react";
 import ColumnConfigModal, {
@@ -729,8 +731,11 @@ export default function TicketsPage() {
   });
 
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [assignedToMe, setAssignedToMe] = useState(false);
+  const [createdByMe, setCreatedByMe] = useState(false);
   const [dbCustomers, setDbCustomers] = useState<Customer[]>([]);
   const [dbContracts, setDbContracts] = useState<Contract[]>([]);
+  const [dbNhanSu, setDbNhanSu] = useState<NhanSu[]>([]);
 
   // Column Orders, Visibility, Widths, and Templates
   const [columnOrder, setColumnOrder] = useState<string[]>(DEFAULT_COLUMN_ORDER);
@@ -1107,6 +1112,7 @@ export default function TicketsPage() {
     loadTickets();
     fetchCustomers().then(setDbCustomers).catch((err) => console.error("Error loading customers:", err));
     fetchContracts().then(setDbContracts).catch((err) => console.error("Error loading contracts:", err));
+    fetchNhanSu().then(setDbNhanSu).catch((err) => console.error("Error loading nhan su:", err));
   }, []);
 
   // Check query params for on-behalf ticket creation or ticket search
@@ -1396,15 +1402,68 @@ export default function TicketsPage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [tickets]);
 
+  // Resolve current logged-in user identifiers (name, email, and matched nhan_su full name)
+  const myIdentifiers = useMemo(() => {
+    const ids = new Set<string>();
+    const session = getCurrentUser();
+    if (!session) return ids;
+    const uName = (session.name || "").toLowerCase().trim();
+    const uEmail = (session.email || "").toLowerCase().trim();
+    if (uName) ids.add(uName);
+    if (uEmail) ids.add(uEmail);
+    dbNhanSu.forEach((ns) => {
+      const nsEmail = (ns.email || "").toLowerCase().trim();
+      const nsName = (ns.ten_nhan_su || "").toLowerCase().trim();
+      if ((uEmail && nsEmail && nsEmail === uEmail) || (uName && nsName && nsName === uName)) {
+        if (nsName) ids.add(nsName);
+        if (nsEmail) ids.add(nsEmail);
+      }
+    });
+    return ids;
+  }, [dbNhanSu]);
+
+  const isTicketAssignedToMe = (t: Ticket): boolean => {
+    if (myIdentifiers.size === 0 || !t.assigned) return false;
+    const tokens = String(t.assigned)
+      .split(/[,;\n]+/)
+      .map((s) => s.toLowerCase().trim())
+      .filter(Boolean);
+    return tokens.some((tok) => myIdentifiers.has(tok));
+  };
+
+  const isTicketCreatedByMe = (t: Ticket): boolean => {
+    if (myIdentifiers.size === 0) return false;
+    const creator = (t.creator_name || "").toLowerCase().trim();
+    return Boolean(creator && myIdentifiers.has(creator));
+  };
+
+  const baseValidTickets = useMemo(() => {
+    return tickets.filter((t) => {
+      const tid = (t.ticket_id || '').toUpperCase();
+      if (tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-') || tid.startsWith('BTR-')) {
+        return false;
+      }
+      if (t.tt_type === 'Maintenance' || t.tt_type?.toLowerCase() === 'maintenance') {
+        return false;
+      }
+      return true;
+    });
+  }, [tickets]);
+
+  const assignedToMeCount = useMemo(
+    () => baseValidTickets.filter((t) => isTicketAssignedToMe(t)).length,
+    [baseValidTickets, myIdentifiers]
+  );
+
+  const createdByMeCount = useMemo(
+    () => baseValidTickets.filter((t) => isTicketCreatedByMe(t)).length,
+    [baseValidTickets, myIdentifiers]
+  );
+
   // Filter out requests (CR-, TH-, SR-, TR-) and maintenance plans (BTR-, Maintenance)
-  const filtered = tickets.filter((t) => {
-    const tid = (t.ticket_id || '').toUpperCase();
-    if (tid.startsWith('CR-') || tid.startsWith('TH-') || tid.startsWith('SR-') || tid.startsWith('TR-') || tid.startsWith('BTR-')) {
-      return false;
-    }
-    if (t.tt_type === 'Maintenance' || t.tt_type?.toLowerCase() === 'maintenance') {
-      return false;
-    }
+  const filtered = baseValidTickets.filter((t) => {
+    if (assignedToMe && !isTicketAssignedToMe(t)) return false;
+    if (createdByMe && !isTicketCreatedByMe(t)) return false;
     if (search) {
       const q = search.toLowerCase();
       const matchObj = Object.values(t).some((v) => String(v ?? "").toLowerCase().includes(q));
@@ -1475,6 +1534,11 @@ export default function TicketsPage() {
   });
 
   const advancedFiltersCount = [
+    filters.tt_type.length > 0,
+    filters.contract_scope.length > 0,
+    filters.category.length > 0,
+    filters.priority.length > 0,
+    filters.sla_status.length > 0,
     Boolean(filters.customer),
     Boolean(filters.contract),
     filters.creator.length > 0,
@@ -1485,17 +1549,16 @@ export default function TicketsPage() {
   ].filter(Boolean).length;
 
   const basicFiltersCount = [
-    filters.tt_type.length > 0,
-    filters.contract_scope.length > 0,
-    filters.category.length > 0,
-    filters.priority.length > 0,
+    assignedToMe,
+    createdByMe,
     filters.tt_status.length > 0,
-    filters.sla_status.length > 0,
   ].filter(Boolean).length;
 
   const activeFiltersCount = basicFiltersCount + advancedFiltersCount + (search.trim() ? 1 : 0);
 
   const clearAllFilters = () => {
+    setAssignedToMe(false);
+    setCreatedByMe(false);
     setFilters({
       tt_type: [],
       contract_scope: [],
@@ -1518,6 +1581,11 @@ export default function TicketsPage() {
   const clearAdvancedFilters = () => {
     setFilters((prev) => ({
       ...prev,
+      tt_type: [],
+      contract_scope: [],
+      category: [],
+      priority: [],
+      sla_status: [],
       customer: "",
       contract: "",
       creator: [],
@@ -2102,56 +2170,75 @@ export default function TicketsPage() {
         </div>
       </div>
 
-      {/* Grid Filters */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 mb-3">
-        <FilterDropdown
-          label="TT Type"
-          options={TT_TYPE_OPTIONS}
-          value={filters.tt_type}
-          counts={filterCounts.tt_type}
-          onChange={(v) => { setFilter("tt_type")(v); setCurrentPage(1); }}
-        />
-        <FilterDropdown
-          label="Contract Scope"
-          options={CONTRACT_SCOPE_OPTIONS}
-          value={filters.contract_scope}
-          counts={filterCounts.contract_scope}
-          onChange={(v) => { setFilter("contract_scope")(v); setCurrentPage(1); }}
-        />
-        <FilterDropdown
-          label="Category"
-          options={CATEGORY_OPTIONS}
-          value={filters.category}
-          counts={filterCounts.category}
-          onChange={(v) => { setFilter("category")(v); setCurrentPage(1); }}
-        />
-        <FilterDropdown
-          label="Priority"
-          options={PRIORITY_OPTIONS}
-          value={filters.priority}
-          counts={filterCounts.priority}
-          onChange={(v) => { setFilter("priority")(v); setCurrentPage(1); }}
-        />
-        <FilterDropdown
-          label="TT Status"
-          options={TT_STATUS_OPTIONS}
-          value={filters.tt_status}
-          counts={filterCounts.tt_status}
-          onChange={(v) => { setFilter("tt_status")(v); setCurrentPage(1); }}
-        />
-        <FilterDropdown
-          label="SLA Status"
-          options={SLA_STATUS_OPTIONS}
-          value={filters.sla_status}
-          counts={filterCounts.sla_status}
-          onChange={(v) => { setFilter("sla_status")(v); setCurrentPage(1); }}
-        />
-        
-        <div className="relative w-full flex gap-2">
+      {/* Compact Filter Bar: Assigned to me, Created by me, TT Status, Bộ lọc nâng cao */}
+      <div className="flex flex-wrap items-center gap-2.5 mb-3">
+        {/* 1. Assigned to me */}
+        <button
+          type="button"
+          onClick={() => {
+            setAssignedToMe((prev) => !prev);
+            setCurrentPage(1);
+          }}
+          className={`h-[44px] px-4 rounded-xl border text-sm font-medium flex items-center gap-2 transition shadow-2xs cursor-pointer ${
+            assignedToMe
+              ? "border-teal-600 bg-teal-600 text-white shadow-sm"
+              : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+          }`}
+          title="Lọc các ticket được phân công cho bạn"
+        >
+          <UserCheck size={15} className={assignedToMe ? "text-white" : "text-teal-600"} />
+          <span>Assigned to me</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
+              assignedToMe ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {assignedToMeCount}
+          </span>
+        </button>
+
+        {/* 2. Created by me */}
+        <button
+          type="button"
+          onClick={() => {
+            setCreatedByMe((prev) => !prev);
+            setCurrentPage(1);
+          }}
+          className={`h-[44px] px-4 rounded-xl border text-sm font-medium flex items-center gap-2 transition shadow-2xs cursor-pointer ${
+            createdByMe
+              ? "border-teal-600 bg-teal-600 text-white shadow-sm"
+              : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+          }`}
+          title="Lọc các ticket do bạn tạo"
+        >
+          <User size={15} className={createdByMe ? "text-white" : "text-teal-600"} />
+          <span>Created by me</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
+              createdByMe ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {createdByMeCount}
+          </span>
+        </button>
+
+        {/* 3. TT Status (kept outside on filter bar) */}
+        <div className="w-full sm:w-52">
+          <FilterDropdown
+            label="TT Status"
+            options={TT_STATUS_OPTIONS}
+            value={filters.tt_status}
+            counts={filterCounts.tt_status}
+            onChange={(v) => { setFilter("tt_status")(v); setCurrentPage(1); }}
+          />
+        </div>
+
+        {/* 4. Bộ lọc nâng cao + Reset */}
+        <div className="flex items-center gap-2 sm:ml-auto w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-            className={`flex-1 h-[44px] flex items-center justify-between gap-1 border rounded-xl px-3 text-sm font-medium transition shadow-2xs cursor-pointer ${
+            className={`flex-1 sm:flex-initial min-w-[180px] h-[44px] flex items-center justify-between gap-2 border rounded-xl px-3.5 text-sm font-medium transition shadow-2xs cursor-pointer ${
               showAdvancedFilters || advancedFiltersCount > 0
                 ? "border-teal-500 bg-teal-50/40 text-teal-800"
                 : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
@@ -2168,7 +2255,7 @@ export default function TicketsPage() {
             </div>
             <ChevronDown size={13} className={`text-slate-400 shrink-0 transition-transform ${showAdvancedFilters ? "rotate-180" : ""}`} />
           </button>
-          
+
           {activeFiltersCount > 0 && (
             <button
               type="button"
@@ -2192,7 +2279,7 @@ export default function TicketsPage() {
               </div>
               <div>
                 <h3 className="text-sm font-semibold text-slate-800">Bộ lọc nâng cao</h3>
-                <p className="text-xs text-slate-400">Lọc chi tiết danh sách ticket theo hợp đồng, khách hàng, người tạo và khoảng thời gian</p>
+                <p className="text-xs text-slate-400">Lọc chi tiết danh sách ticket theo phân loại, ưu tiên, SLA, khách hàng, hợp đồng, người tạo và thời gian</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -2215,6 +2302,45 @@ export default function TicketsPage() {
                 <X size={16} />
               </button>
             </div>
+          </div>
+
+          {/* Moved Ticket Classification Filters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-3.5 pb-3.5 border-b border-slate-100">
+            <FilterDropdown
+              label="TT Type"
+              options={TT_TYPE_OPTIONS}
+              value={filters.tt_type}
+              counts={filterCounts.tt_type}
+              onChange={(v) => { setFilter("tt_type")(v); setCurrentPage(1); }}
+            />
+            <FilterDropdown
+              label="Contract Scope"
+              options={CONTRACT_SCOPE_OPTIONS}
+              value={filters.contract_scope}
+              counts={filterCounts.contract_scope}
+              onChange={(v) => { setFilter("contract_scope")(v); setCurrentPage(1); }}
+            />
+            <FilterDropdown
+              label="Category"
+              options={CATEGORY_OPTIONS}
+              value={filters.category}
+              counts={filterCounts.category}
+              onChange={(v) => { setFilter("category")(v); setCurrentPage(1); }}
+            />
+            <FilterDropdown
+              label="Priority"
+              options={PRIORITY_OPTIONS}
+              value={filters.priority}
+              counts={filterCounts.priority}
+              onChange={(v) => { setFilter("priority")(v); setCurrentPage(1); }}
+            />
+            <FilterDropdown
+              label="SLA Status"
+              options={SLA_STATUS_OPTIONS}
+              value={filters.sla_status}
+              counts={filterCounts.sla_status}
+              onChange={(v) => { setFilter("sla_status")(v); setCurrentPage(1); }}
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
