@@ -732,7 +732,6 @@ export default function TicketsPage() {
 
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [assignedToMe, setAssignedToMe] = useState(false);
-  const [createdByMe, setCreatedByMe] = useState(false);
   const [dbCustomers, setDbCustomers] = useState<Customer[]>([]);
   const [dbContracts, setDbContracts] = useState<Contract[]>([]);
   const [dbNhanSu, setDbNhanSu] = useState<NhanSu[]>([]);
@@ -1431,12 +1430,6 @@ export default function TicketsPage() {
     return tokens.some((tok) => myIdentifiers.has(tok));
   };
 
-  const isTicketCreatedByMe = (t: Ticket): boolean => {
-    if (myIdentifiers.size === 0) return false;
-    const creator = (t.creator_name || "").toLowerCase().trim();
-    return Boolean(creator && myIdentifiers.has(creator));
-  };
-
   const baseValidTickets = useMemo(() => {
     return tickets.filter((t) => {
       const tid = (t.ticket_id || '').toUpperCase();
@@ -1455,15 +1448,9 @@ export default function TicketsPage() {
     [baseValidTickets, myIdentifiers]
   );
 
-  const createdByMeCount = useMemo(
-    () => baseValidTickets.filter((t) => isTicketCreatedByMe(t)).length,
-    [baseValidTickets, myIdentifiers]
-  );
-
   // Filter out requests (CR-, TH-, SR-, TR-) and maintenance plans (BTR-, Maintenance)
   const filtered = baseValidTickets.filter((t) => {
     if (assignedToMe && !isTicketAssignedToMe(t)) return false;
-    if (createdByMe && !isTicketCreatedByMe(t)) return false;
     if (search) {
       const q = search.toLowerCase();
       const matchObj = Object.values(t).some((v) => String(v ?? "").toLowerCase().includes(q));
@@ -1541,7 +1528,6 @@ export default function TicketsPage() {
     filters.sla_status.length > 0,
     Boolean(filters.customer),
     Boolean(filters.contract),
-    filters.creator.length > 0,
     Boolean(filters.createdAtFrom),
     Boolean(filters.createdAtTo),
     Boolean(filters.closedAtFrom),
@@ -1550,7 +1536,7 @@ export default function TicketsPage() {
 
   const basicFiltersCount = [
     assignedToMe,
-    createdByMe,
+    filters.creator.length > 0,
     filters.tt_status.length > 0,
   ].filter(Boolean).length;
 
@@ -1558,7 +1544,6 @@ export default function TicketsPage() {
 
   const clearAllFilters = () => {
     setAssignedToMe(false);
-    setCreatedByMe(false);
     setFilters({
       tt_type: [],
       contract_scope: [],
@@ -1588,7 +1573,6 @@ export default function TicketsPage() {
       sla_status: [],
       customer: "",
       contract: "",
-      creator: [],
       createdAtFrom: "",
       createdAtTo: "",
       closedAtFrom: "",
@@ -2197,30 +2181,16 @@ export default function TicketsPage() {
           </span>
         </button>
 
-        {/* 2. Created by me */}
-        <button
-          type="button"
-          onClick={() => {
-            setCreatedByMe((prev) => !prev);
-            setCurrentPage(1);
-          }}
-          className={`h-[44px] px-4 rounded-xl border text-sm font-medium flex items-center gap-2 transition shadow-2xs cursor-pointer ${
-            createdByMe
-              ? "border-teal-600 bg-teal-600 text-white shadow-sm"
-              : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
-          }`}
-          title="Lọc các ticket do bạn tạo"
-        >
-          <User size={15} className={createdByMe ? "text-white" : "text-teal-600"} />
-          <span>Created by me</span>
-          <span
-            className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
-              createdByMe ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-            }`}
-          >
-            {createdByMeCount}
-          </span>
-        </button>
+        {/* 2. Created by dropdown list */}
+        <div className="w-full sm:w-52">
+          <FilterDropdown
+            label="Created by"
+            options={availableCreators}
+            value={filters.creator}
+            counts={filterCounts.creator}
+            onChange={(v) => { setFilter("creator")(v); setCurrentPage(1); }}
+          />
+        </div>
 
         {/* 3. TT Status (kept outside on filter bar) */}
         <div className="w-full sm:w-52">
@@ -2343,7 +2313,7 @@ export default function TicketsPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* 1. Khách hàng */}
             <div className="space-y-1">
               <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide flex items-center gap-1">
@@ -2383,23 +2353,8 @@ export default function TicketsPage() {
               />
             </div>
 
-            {/* 3. Người tạo */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide flex items-center gap-1">
-                <User size={13} className="text-teal-600" />
-                <span>Người tạo ticket</span>
-              </label>
-              <FilterDropdown
-                label="Người tạo"
-                options={availableCreators}
-                value={filters.creator}
-                counts={filterCounts.creator}
-                onChange={(v) => { setFilter("creator")(v); setCurrentPage(1); }}
-              />
-            </div>
-
-            {/* 4. Khoảng thời gian tạo */}
-            <div className="space-y-1 sm:col-span-2 lg:col-span-3 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+            {/* 3. Khoảng thời gian tạo */}
+            <div className="space-y-1 sm:col-span-2 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
                   <Calendar size={13} className="text-teal-600" />
@@ -2477,8 +2432,8 @@ export default function TicketsPage() {
               </div>
             </div>
 
-            {/* 5. Khoảng thời gian đóng (Thời gian đóng) */}
-            <div className="space-y-1 sm:col-span-2 lg:col-span-3 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+            {/* 4. Khoảng thời gian đóng (Thời gian đóng) */}
+            <div className="space-y-1 sm:col-span-2 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
                   <Calendar size={13} className="text-teal-600" />
