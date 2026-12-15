@@ -5217,6 +5217,7 @@ export default function TicketFormModal({
   const [submitting, setSubmitting] = useState(false);
   const [ttStatus, setTtStatus] = useState("In progress");
   const [savedTicketId, setSavedTicketId] = useState<string>("");  // DB id after create
+  const [savedTicketCode, setSavedTicketCode] = useState<string>(""); // Display ticket_id (TK-...) after create
 
   /* Shared customer list */
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -5323,6 +5324,7 @@ export default function TicketFormModal({
   useEffect(() => {
     if (!isOpen && !isPage) return;
     setSavedTicketId("");
+    setSavedTicketCode("");
     if (mode === "create") {
       setCurrentStep("create");
       setCompletedSteps(new Set());
@@ -5494,6 +5496,7 @@ export default function TicketFormModal({
       setEditing(false);
       setTtStatus(ticket.tt_status || "In progress");
       setSavedTicketId(ticket.id || "");
+      setSavedTicketCode(ticket.ticket_id || "");
 
       /* Restore completed and saved steps from the progress serialization */
       let done = new Set<StepKey>();
@@ -6167,6 +6170,7 @@ export default function TicketFormModal({
           });
           if (!res.success) { alert("Lỗi tạo ticket: " + res.error); return; }
           setSavedTicketId(res.dbId || "");
+          if (res.ticketId) setSavedTicketCode(res.ticketId);
 
           if (typeof window !== "undefined") {
             const reqCode = createData.requestCode;
@@ -6653,6 +6657,8 @@ export default function TicketFormModal({
 
   const isStepDone = completedSteps.has(currentStep);
   const stepLabel = STEPS.find((s) => s.key === currentStep)?.label || "";
+  const headerTicketCode = ticket?.ticket_id || savedTicketCode || "";
+  const headerTicketTitle = (createData.title || ticket?.title || "").trim();
 
   /* Extra buttons for Check Contract */
   // Removed unused checkExtra helper to avoid unused variable warnings.
@@ -6673,7 +6679,7 @@ export default function TicketFormModal({
         onStepClick={handleStepClick}
         ttStatus={ttStatus}
         setTtStatus={setTtStatus}
-        ticketId={ticket?.ticket_id || savedTicketId}
+        ticketId={ticket?.ticket_id || savedTicketCode || savedTicketId}
         ticketTitle={ticket?.title || createData.title}
         assigned={
           arrangeData.assigned.length > 0
@@ -6694,19 +6700,36 @@ export default function TicketFormModal({
       {/* RIGHT */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-8 py-4 border-b border-slate-100 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center shadow-xs">
+        <div className="flex items-center justify-between gap-4 px-8 py-4 border-b border-slate-100 shrink-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="p-2.5 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center shadow-xs shrink-0">
               {getHeaderStepIcon(currentStep)}
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <h2 className="text-base font-bold text-slate-900 leading-tight">{stepLabel}</h2>
-              {savedTicketId && mode === "view" && ticket?.ticket_id && (
-                <p className="text-[11px] text-slate-500 font-mono font-medium mt-0.5">{ticket.ticket_id}</p>
+              {(headerTicketCode || headerTicketTitle) && (
+                <div className="flex items-center gap-2 mt-0.5 min-w-0">
+                  {headerTicketCode && (
+                    <span className="text-[11px] text-slate-500 font-mono font-semibold shrink-0">
+                      {headerTicketCode}
+                    </span>
+                  )}
+                  {headerTicketCode && headerTicketTitle && (
+                    <span className="text-slate-300 text-xs shrink-0">—</span>
+                  )}
+                  {headerTicketTitle && (
+                    <span
+                      className="text-xs text-slate-700 font-medium truncate"
+                      title={headerTicketTitle}
+                    >
+                      {headerTicketTitle}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
-          <button onClick={handleClose} className="p-2 rounded-lg hover:bg-slate-100 transition cursor-pointer">
+          <button onClick={handleClose} className="p-2 rounded-lg hover:bg-slate-100 transition cursor-pointer shrink-0">
             <X size={20} className="text-slate-400" />
           </button>
         </div>
