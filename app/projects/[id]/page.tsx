@@ -213,6 +213,49 @@ const getSowStatusClass = (status: string) => {
   }
 };
 
+const ROW_HIGHLIGHT_COLORS = [
+  {
+    id: "yellow",
+    label: "Vàng nhạt",
+    swatchBg: "bg-[#FEF08A]",
+    swatchBorder: "border-[#EAB308]",
+    rowBg: "bg-[#FEF9C3] hover:bg-[#FEF08A]/80",
+    stickyBg: "bg-[#FEF9C3] group-hover:bg-[#FEF08A]/80",
+  },
+  {
+    id: "green",
+    label: "Xanh lá nhạt",
+    swatchBg: "bg-[#BBF7D0]",
+    swatchBorder: "border-[#22C55E]",
+    rowBg: "bg-[#DCFCE7] hover:bg-[#BBF7D0]/80",
+    stickyBg: "bg-[#DCFCE7] group-hover:bg-[#BBF7D0]/80",
+  },
+  {
+    id: "sky",
+    label: "Xanh nhạt",
+    swatchBg: "bg-[#BAE6FD]",
+    swatchBorder: "border-[#0EA5E9]",
+    rowBg: "bg-[#E0F2FE] hover:bg-[#BAE6FD]/80",
+    stickyBg: "bg-[#E0F2FE] group-hover:bg-[#BAE6FD]/80",
+  },
+  {
+    id: "pink",
+    label: "Hồng nhạt",
+    swatchBg: "bg-[#FBCFE8]",
+    swatchBorder: "border-[#EC4899]",
+    rowBg: "bg-[#FCE7F3] hover:bg-[#FBCFE8]/80",
+    stickyBg: "bg-[#FCE7F3] group-hover:bg-[#FBCFE8]/80",
+  },
+  {
+    id: "purple",
+    label: "Tím nhạt",
+    swatchBg: "bg-[#E9D5FF]",
+    swatchBorder: "border-[#A855F7]",
+    rowBg: "bg-[#F3E8FF] hover:bg-[#E9D5FF]/80",
+    stickyBg: "bg-[#F3E8FF] group-hover:bg-[#E9D5FF]/80",
+  },
+] as const;
+
 // Dedicated component for moving rows by direct number input
 function MoveRowInput({
   rowIndex,
@@ -496,10 +539,94 @@ export default function ProjectDetailPage() {
   const currentPlanName = resolvedPlanId === "main" ? (project?.mainPlanName || "M-Plan") : (currentSubPlan?.name || "S-Plan");
   const currentPlanTasks: ProjectTask[] = resolvedPlanId === "main" ? (project?.plan || []) : (currentSubPlan?.tasks || []);
 
-  // Selected task row & column freeze states for project plan table
+  // Selected task row(s) & column freeze states for project plan table
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
+  const [lastSelectedRowIdx, setLastSelectedRowIdx] = useState<number | null>(null);
   const [selectedColKey, setSelectedColKey] = useState<ColumnKey>("name");
   const [lockedColKey, setLockedColKey] = useState<ColumnKey | null>("name");
+
+  // Clear row selection when switching between plans
+  useEffect(() => {
+    setSelectedTaskId(null);
+    setSelectedTaskIds(new Set());
+    setLastSelectedRowIdx(null);
+  }, [resolvedPlanId]);
+
+  const handleSelectPlanRow = (
+    e: React.MouseEvent,
+    rowKey: string,
+    idx: number,
+    tasksList: ProjectTask[]
+  ) => {
+    if (e.shiftKey && lastSelectedRowIdx !== null) {
+      const start = Math.min(lastSelectedRowIdx, idx);
+      const end = Math.max(lastSelectedRowIdx, idx);
+      const nextSet = new Set<string>(e.ctrlKey || e.metaKey ? selectedTaskIds : []);
+      for (let i = start; i <= end; i++) {
+        const t = tasksList[i];
+        if (t) nextSet.add(t.id || String(i));
+      }
+      setSelectedTaskIds(nextSet);
+      setSelectedTaskId(rowKey);
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(rowKey)) {
+          next.delete(rowKey);
+        } else {
+          next.add(rowKey);
+        }
+        return next;
+      });
+      setSelectedTaskId(rowKey);
+      setLastSelectedRowIdx(idx);
+      return;
+    }
+
+    setSelectedTaskIds(new Set([rowKey]));
+    setSelectedTaskId(rowKey);
+    setLastSelectedRowIdx(idx);
+  };
+
+  const getSelectedRowKeys = (): Set<string> => {
+    if (selectedTaskIds.size > 0) return selectedTaskIds;
+    if (selectedTaskId) return new Set([selectedTaskId]);
+    return new Set();
+  };
+
+  const handleApplyRowHighlight = (colorId: string | null) => {
+    const targetKeys = getSelectedRowKeys();
+    if (targetKeys.size === 0) return;
+
+    const activeList = isEditingPlan ? tempPlan : currentPlanTasks;
+    const selectedTasks = activeList.filter((t, i) => targetKeys.has(t.id || String(i)));
+    if (selectedTasks.length === 0) return;
+
+    // Clicking the same highlight color that is already applied to all selected rows clears it
+    const allHaveSameColor =
+      colorId !== null && selectedTasks.every((t) => t.highlightColor === colorId);
+    const nextColor = allHaveSameColor ? undefined : (colorId || undefined);
+
+    const updatedTasks = activeList.map((t, i) => {
+      const key = t.id || String(i);
+      if (!targetKeys.has(key)) return t;
+      if (nextColor) {
+        return { ...t, highlightColor: nextColor };
+      }
+      const { highlightColor: _removed, ...rest } = t;
+      return rest;
+    });
+
+    if (isEditingPlan) {
+      setTempPlan(updatedTasks);
+    } else {
+      saveCurrentPlanTasks(updatedTasks);
+    }
+  };
 
   // Task Detail Modal State (double click on task row)
   const [isTaskDetailModalOpen, setIsTaskDetailModalOpen] = useState(false);
@@ -4448,13 +4575,71 @@ export default function ProjectDetailPage() {
                 </div>
               ) : (
                 <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    onClick={handleStartEditPlan}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-250 rounded-xl text-xs font-semibold transition cursor-pointer"
-                  >
-                    <Edit size={14} />
-                    <span>Chỉnh sửa</span>
-                  </button>
+                  {/* Bảng màu 5 màu nhạt để highlight dòng đang chọn */}
+                  {(() => {
+                    const selectedKeys = getSelectedRowKeys();
+                    const hasSelection = selectedKeys.size > 0;
+                    const selectedRows = hasSelection
+                      ? currentPlanTasks.filter((t, i) => selectedKeys.has(t.id || String(i)))
+                      : [];
+                    const hasAnyHighlight = selectedRows.some((t) => Boolean(t.highlightColor));
+                    const commonColor =
+                      selectedRows.length > 0 &&
+                      selectedRows.every(
+                        (t) => t.highlightColor && t.highlightColor === selectedRows[0].highlightColor
+                      )
+                        ? selectedRows[0].highlightColor
+                        : null;
+
+                    return (
+                      <div
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                        title={
+                          hasSelection
+                            ? `Tô màu highlight cho ${selectedRows.length} dòng đang chọn (giữ Ctrl/Shift để chọn nhiều dòng)`
+                            : "Chọn dòng trong bảng trước để tô màu highlight"
+                        }
+                      >
+                        {ROW_HIGHLIGHT_COLORS.map((color) => {
+                          const isActive = commonColor === color.id;
+                          return (
+                            <button
+                              key={color.id}
+                              type="button"
+                              onClick={() => handleApplyRowHighlight(color.id)}
+                              disabled={!hasSelection}
+                              className={`w-4 h-4 rounded-full border transition-all ${color.swatchBg} ${color.swatchBorder} ${
+                                hasSelection
+                                  ? "cursor-pointer hover:scale-125"
+                                  : "opacity-45 cursor-not-allowed"
+                              } ${
+                                isActive
+                                  ? "ring-2 ring-offset-1 ring-slate-700 scale-110"
+                                  : ""
+                              }`}
+                              title={
+                                hasSelection
+                                  ? isActive
+                                    ? `Bỏ tô màu ${color.label}`
+                                    : `Tô màu ${color.label}`
+                                  : `Chọn dòng để tô màu ${color.label}`
+                              }
+                            />
+                          );
+                        })}
+                        {hasSelection && hasAnyHighlight && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyRowHighlight(null)}
+                            className="ml-0.5 w-4 h-4 rounded-full border border-slate-300 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center transition cursor-pointer"
+                            title="Bỏ màu highlight của dòng đang chọn"
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setIsMoveMode(!isMoveMode)}
@@ -5032,7 +5217,10 @@ export default function ProjectDetailPage() {
                         const isSub = level === 'Sub task';
                         const isChild = level === 'Child task';
                         const rowKey = task.id || String(idx);
-                        const isSelected = selectedTaskId === rowKey;
+                        const isSelected = selectedTaskIds.has(rowKey) || selectedTaskId === rowKey;
+                        const highlightPreset = task.highlightColor
+                          ? ROW_HIGHLIGHT_COLORS.find((c) => c.id === task.highlightColor)
+                          : undefined;
 
                         let rowBg = "border-slate-200 bg-white hover:bg-slate-50/40 text-slate-700";
                         let stickyBg = "bg-white group-hover:bg-slate-50/40";
@@ -5043,13 +5231,21 @@ export default function ProjectDetailPage() {
                         } else if (dragIndex === idx) {
                           rowBg = 'opacity-40 bg-blue-50/40';
                           stickyBg = 'bg-blue-50/40';
+                        } else if (highlightPreset) {
+                          const levelText = isPhase
+                            ? "font-black text-blue-950"
+                            : isMain
+                              ? "font-bold text-slate-900"
+                              : "text-slate-800";
+                          rowBg = `${highlightPreset.rowBg} ${levelText}${isSelected ? " ring-2 ring-inset ring-blue-500/80" : ""}`;
+                          stickyBg = highlightPreset.stickyBg;
                         } else if (isSelected) {
                           if (isPhase) {
-                            rowBg = "bg-[#93C5FD] font-black text-blue-950 shadow-sm ring-1 ring-inset ring-blue-600";
+                            rowBg = "bg-[#93C5FD] font-black text-blue-950 shadow-sm ring-2 ring-inset ring-blue-600";
                             stickyBg = "bg-[#93C5FD]";
                           } else {
-                            rowBg = "bg-[#FEF3C7] font-medium text-amber-950 hover:bg-[#FDE68A] shadow-sm ring-1 ring-inset ring-amber-500";
-                            stickyBg = "bg-[#FEF3C7] group-hover:bg-[#FDE68A]";
+                            rowBg = "bg-blue-50/90 font-medium text-slate-900 hover:bg-blue-100/70 shadow-sm ring-2 ring-inset ring-blue-400";
+                            stickyBg = "bg-blue-50 group-hover:bg-blue-100/70";
                           }
                         } else if (isPhase) {
                           rowBg = 'border-slate-300 bg-[#BFDBFE] font-black text-blue-950';
@@ -5062,7 +5258,7 @@ export default function ProjectDetailPage() {
                         return (
                           <tr 
                             key={task.id || idx} 
-                            onClick={() => setSelectedTaskId(rowKey)}
+                            onClick={(e) => handleSelectPlanRow(e, rowKey, idx, tempPlan)}
                             onDoubleClick={() => handleOpenTaskDetailModal(task, idx)}
                             onDragOver={(e) => handleDragOver(e, idx)}
                             onDrop={() => handleDrop(idx)}
@@ -5446,7 +5642,7 @@ export default function ProjectDetailPage() {
                     currentPlanTasks.length === 0 ? (
                       <tr>
                         <td colSpan={12} className="py-12 text-center text-slate-400 font-medium italic whitespace-nowrap">
-                          Chưa có công việc nào được thiết lập. Hãy bấm Chỉnh sửa hoặc thêm mới để bắt đầu.
+                          Chưa có công việc nào được thiết lập. Hãy bấm &quot;+ Task&quot; hoặc &quot;Nhập&quot; để bắt đầu.
                         </td>
                       </tr>
                     ) : (
@@ -5457,7 +5653,10 @@ export default function ProjectDetailPage() {
                         const isSub = level === 'Sub task';
                         const isChild = level === 'Child task';
                         const rowKey = task.id || String(idx);
-                        const isSelected = selectedTaskId === rowKey;
+                        const isSelected = selectedTaskIds.has(rowKey) || selectedTaskId === rowKey;
+                        const highlightPreset = task.highlightColor
+                          ? ROW_HIGHLIGHT_COLORS.find((c) => c.id === task.highlightColor)
+                          : undefined;
 
                         let rowBg = "bg-white hover:bg-slate-50/70 text-slate-700";
                         let stickyBg = "bg-white group-hover:bg-slate-50/70";
@@ -5468,13 +5667,21 @@ export default function ProjectDetailPage() {
                         } else if (isMoveMode && moveModeDragIdx === idx) {
                           rowBg = "opacity-40 bg-indigo-50/50";
                           stickyBg = "bg-indigo-50/50";
+                        } else if (highlightPreset) {
+                          const levelText = isPhase
+                            ? "font-black text-blue-950"
+                            : isMain
+                              ? "font-bold text-slate-900"
+                              : "text-slate-800";
+                          rowBg = `${highlightPreset.rowBg} ${levelText}${isSelected ? " ring-2 ring-inset ring-blue-500/80" : ""}`;
+                          stickyBg = highlightPreset.stickyBg;
                         } else if (isSelected) {
                           if (isPhase) {
-                            rowBg = "bg-[#93C5FD] font-black text-blue-950 shadow-sm ring-1 ring-inset ring-blue-600";
+                            rowBg = "bg-[#93C5FD] font-black text-blue-950 shadow-sm ring-2 ring-inset ring-blue-600";
                             stickyBg = "bg-[#93C5FD]";
                           } else {
-                            rowBg = "bg-[#FEF3C7] font-medium text-amber-950 hover:bg-[#FDE68A] shadow-sm ring-1 ring-inset ring-amber-500";
-                            stickyBg = "bg-[#FEF3C7] group-hover:bg-[#FDE68A]";
+                            rowBg = "bg-blue-50/90 font-medium text-slate-900 hover:bg-blue-100/70 shadow-sm ring-2 ring-inset ring-blue-400";
+                            stickyBg = "bg-blue-50 group-hover:bg-blue-100/70";
                           }
                         } else if (isPhase) {
                           rowBg = "bg-[#BFDBFE] font-black text-blue-950 animate-fade-in";
@@ -5487,12 +5694,12 @@ export default function ProjectDetailPage() {
                         return (
                           <tr 
                             key={task.id || idx} 
-                            onClick={() => setSelectedTaskId(rowKey)}
+                            onClick={(e) => handleSelectPlanRow(e, rowKey, idx, currentPlanTasks)}
                             onDoubleClick={() => handleOpenTaskDetailModal(task, idx)}
                             onDragOver={(e) => isMoveMode && handleMoveModeDragOver(e, idx)}
                             onDrop={(e) => isMoveMode && handleMoveModeDrop(idx)}
                             className={`border-b border-slate-200 transition group cursor-pointer ${rowBg}`}
-                            title="Nhấp để chọn hàng - Nhấp đúp để mở form chi tiết công việc"
+                            title="Nhấp để chọn hàng (giữ Ctrl/Shift để chọn nhiều hàng) - Nhấp đúp để mở form chi tiết công việc"
                           >
                             {/* Cột Hàng (1, 2, 3...) */}
                             {isMoveMode ? (
@@ -5554,7 +5761,7 @@ export default function ProjectDetailPage() {
                                   left: isColFrozen("row") ? `${getColLeftOffset("row")}px` : undefined 
                                 }}
                                 className={`py-1 px-2 text-center font-mono font-bold text-slate-500 border-b border-r border-slate-200 whitespace-nowrap text-xs ${
-                                  isColFrozen("row") ? `sticky z-10 ${stickyBg}` : "bg-slate-50/40"
+                                  isColFrozen("row") ? `sticky z-10 ${stickyBg}` : (highlightPreset ? "" : "bg-slate-50/40")
                                 } ${
                                   isLastFrozenCol("row") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                                 }`}

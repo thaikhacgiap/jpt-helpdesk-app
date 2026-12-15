@@ -19,6 +19,7 @@ export interface ProjectTask {
   notes?: string;
   isHeader?: boolean;
   level?: TaskLevel;
+  highlightColor?: string;
 }
 
 export interface ProjectMilestone {
