@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { getCurrentUser, logout, hasAccess, UserSession } from "@/lib/auth-operations";
+import { getCurrentUser, logout, hasAccess, syncCurrentUserFromNhanSu, UserSession } from "@/lib/auth-operations";
 
 import {
   LayoutDashboard,
@@ -41,7 +41,33 @@ export default function Sidebar() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
   useEffect(() => {
-    setUser(getCurrentUser());
+    const current = getCurrentUser();
+    setUser(current);
+
+    if (current && current.role !== "Customer") {
+      withCache(
+        `sidebar:nhan_su_sync:${current.email.toLowerCase().trim()}`,
+        async () => {
+          const synced = await syncCurrentUserFromNhanSu(current.email);
+          return synced.updatedUser || null;
+        },
+        300
+      )
+        .then((updatedUser) => {
+          if (updatedUser) {
+            setUser(updatedUser);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const handleAuthChange = () => {
+      setUser(getCurrentUser());
+    };
+    window.addEventListener("jpt-auth-change", handleAuthChange);
+    return () => {
+      window.removeEventListener("jpt-auth-change", handleAuthChange);
+    };
   }, []);
 
   useEffect(() => {

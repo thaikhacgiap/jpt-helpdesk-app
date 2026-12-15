@@ -194,6 +194,13 @@ function UsersPageContent() {
     return new Set(users.map(u => u.email.toLowerCase().trim()));
   }, [users]);
 
+  // Matched Nhan Su record for the user being edited in Role modal
+  const roleTargetNhanSu = useMemo(() => {
+    if (!roleTargetUser?.email) return null;
+    const emailLower = roleTargetUser.email.toLowerCase().trim();
+    return nhanSuList.find(ns => ns.email?.toLowerCase().trim() === emailLower) || null;
+  }, [roleTargetUser, nhanSuList]);
+
   // Handle switching user type in Create Modal
   const handleUserTypeChange = (type: "internal" | "customer") => {
     setUserType(type);
@@ -208,7 +215,7 @@ function UsersPageContent() {
         email: "",
         phone: "",
         groupId: techGroup ? techGroup.id : "",
-        department: "Phòng Kỹ thuật & Support",
+        department: "",
         password: "",
         customerId: ""
       });
@@ -229,8 +236,16 @@ function UsersPageContent() {
   // Handle selecting email from Nhan Su
   const handleSelectNhanSuEmail = (email: string) => {
     setSelectedSourceEmail(email);
+    setCreateError("");
     if (!email) {
       setMatchedSourceInfo(null);
+      setCreateForm(prev => ({
+        ...prev,
+        email: "",
+        name: "",
+        phone: "",
+        department: "",
+      }));
       return;
     }
 
@@ -248,14 +263,14 @@ function UsersPageContent() {
       setCreateForm(prev => ({
         ...prev,
         email: ns.email.trim(),
-        name: ns.ten_nhan_su,
-        phone: ns.so_dien_thoai || "",
-        department: ns.bo_phan || "Phòng Kỹ thuật & Support",
+        name: (ns.ten_nhan_su || "").trim(),
+        phone: (ns.so_dien_thoai || "").trim(),
+        department: (ns.bo_phan || "").trim(),
         groupId: matchedGroup ? matchedGroup.id : prev.groupId,
         customerId: ""
       }));
 
-      setMatchedSourceInfo(`Nhân sự: ${ns.ten_nhan_su} • ${ns.bo_phan || "Nhân viên"} • Mã: ${ns.ma_nhan_su || "NS"}`);
+      setMatchedSourceInfo(`Nhân sự: ${ns.ten_nhan_su} • ${ns.bo_phan || "Chưa cập nhật phòng ban"} • Mã: ${ns.ma_nhan_su || "NS"}`);
     }
   };
 
@@ -311,7 +326,7 @@ function UsersPageContent() {
       email: "",
       phone: "",
       groupId: defaultGroupId,
-      department: "Phòng Kỹ thuật & Support",
+      department: "",
       password: "",
       customerId: ""
     });
@@ -322,7 +337,26 @@ function UsersPageContent() {
     e.preventDefault();
     setCreateError("");
 
-    if (!createForm.name.trim() || !createForm.email.trim()) {
+    let submitName = createForm.name.trim();
+    let submitEmail = createForm.email.trim();
+    let submitPhone = createForm.phone.trim();
+    let submitDepartment = createForm.department.trim();
+
+    if (userType === "internal") {
+      const matchedNs = nhanSuList.find(
+        item => item.email?.toLowerCase().trim() === selectedSourceEmail.toLowerCase().trim()
+      );
+      if (!selectedSourceEmail || !matchedNs) {
+        setCreateError("Vui lòng chọn nhân sự từ bảng Danh sách Nhân sự.");
+        return;
+      }
+      submitName = (matchedNs.ten_nhan_su || "").trim();
+      submitEmail = matchedNs.email.trim();
+      submitPhone = (matchedNs.so_dien_thoai || "").trim();
+      submitDepartment = (matchedNs.bo_phan || "").trim();
+    }
+
+    if (!submitName || !submitEmail) {
       setCreateError("Vui lòng điền đầy đủ họ tên và email.");
       return;
     }
@@ -344,11 +378,11 @@ function UsersPageContent() {
 
     try {
       const result = await createUser({
-        name: createForm.name.trim(),
-        email: createForm.email.trim(),
-        phone: createForm.phone.trim(),
+        name: submitName,
+        email: submitEmail,
+        phone: submitPhone,
         groupId: createForm.groupId,
-        department: createForm.department,
+        department: submitDepartment,
         active: true,
         password: createForm.password.trim(),
         customerId: selectedGroup?.role === "Customer" ? createForm.customerId : undefined
@@ -356,12 +390,14 @@ function UsersPageContent() {
 
       if (result.success) {
         setIsCreateModalOpen(false);
+        setSelectedSourceEmail("");
+        setMatchedSourceInfo(null);
         setCreateForm({
           name: "",
           email: "",
           phone: "",
           groupId: "",
-          department: "Phòng Kỹ thuật & Support",
+          department: "",
           password: "",
           customerId: ""
         });
@@ -378,7 +414,10 @@ function UsersPageContent() {
   const handleOpenRoleModal = (u: SystemUser) => {
     setRoleTargetUser(u);
     setSelectedRoleGroupId(u.groupId || (groups[0]?.id || ""));
-    setRoleDepartment(u.department || "");
+    const matchedNs = u.email
+      ? nhanSuList.find(ns => ns.email?.toLowerCase().trim() === u.email.toLowerCase().trim())
+      : undefined;
+    setRoleDepartment(matchedNs ? (matchedNs.bo_phan || "").trim() : (u.department || ""));
     setRoleCustomerId(u.customerId || "");
     setRoleError("");
     setRoleSuccess("");
@@ -402,12 +441,17 @@ function UsersPageContent() {
       return;
     }
 
+    const finalDepartment =
+      roleTargetNhanSu && targetGroup.role !== "Customer"
+        ? (roleTargetNhanSu.bo_phan || "").trim()
+        : roleDepartment;
+
     setRoleLoading(true);
     try {
       const result = await updateUserRole(
         roleTargetUser.id,
         selectedRoleGroupId,
-        roleDepartment,
+        finalDepartment,
         targetGroup.role === "Customer" ? roleCustomerId : null
       );
 
@@ -877,9 +921,9 @@ function UsersPageContent() {
                   <div className="flex items-center justify-between">
                     <label className="block text-xs font-bold text-blue-900 flex items-center gap-1.5">
                       <Sparkles size={14} className="text-blue-600" />
-                      Chọn email từ bảng Nhân Sự
+                      Chọn email từ bảng Nhân Sự <span className="text-red-500">*</span>
                     </label>
-                    <span className="text-[11px] text-blue-600 font-medium">Tự động khớp họ tên & phòng ban</span>
+                    <span className="text-[11px] text-blue-600 font-medium">Đồng bộ cố định từ Danh sách Nhân sự</span>
                   </div>
 
                   <StaffSearchSelect
@@ -939,40 +983,72 @@ function UsersPageContent() {
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">
                     Họ và tên <span className="text-red-500">*</span>
+                    {userType === "internal" && <Lock size={11} className="inline ml-1 text-slate-400" />}
                   </label>
                   <input
                     type="text"
                     required
+                    disabled={userType === "internal"}
+                    readOnly={userType === "internal"}
                     value={createForm.name}
-                    onChange={e => setCreateForm(f => ({ ...f, name: e.target.value }))}
-                    placeholder="VD: Nguyễn Văn A"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={e => {
+                      if (userType === "internal") return;
+                      setCreateForm(f => ({ ...f, name: e.target.value }));
+                    }}
+                    placeholder={userType === "internal" ? "Tự động lấy từ bảng Nhân sự" : "VD: Nguyễn Văn A"}
+                    className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
+                      userType === "internal"
+                        ? "bg-slate-50 text-slate-600 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-blue-500"
+                    }`}
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">
                     Email tài khoản <span className="text-red-500">*</span>
+                    {userType === "internal" && <Lock size={11} className="inline ml-1 text-slate-400" />}
                   </label>
                   <input
                     type="email"
                     required
+                    disabled={userType === "internal"}
+                    readOnly={userType === "internal"}
                     value={createForm.email}
-                    onChange={e => setCreateForm(f => ({ ...f, email: e.target.value }))}
-                    placeholder="VD: user@domain.vn"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={e => {
+                      if (userType === "internal") return;
+                      setCreateForm(f => ({ ...f, email: e.target.value }));
+                    }}
+                    placeholder={userType === "internal" ? "Tự động lấy từ bảng Nhân sự" : "VD: user@domain.vn"}
+                    className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
+                      userType === "internal"
+                        ? "bg-slate-50 text-slate-600 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-blue-500"
+                    }`}
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">Điện thoại</label>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">
+                    Điện thoại
+                    {userType === "internal" && <Lock size={11} className="inline ml-1 text-slate-400" />}
+                  </label>
                   <input
                     type="text"
+                    disabled={userType === "internal"}
+                    readOnly={userType === "internal"}
                     value={createForm.phone}
-                    onChange={e => setCreateForm(f => ({ ...f, phone: e.target.value }))}
-                    placeholder="VD: 090xxxxxxx"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={e => {
+                      if (userType === "internal") return;
+                      setCreateForm(f => ({ ...f, phone: e.target.value }));
+                    }}
+                    placeholder={userType === "internal" ? "Tự động lấy từ bảng Nhân sự" : "VD: 090xxxxxxx"}
+                    className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
+                      userType === "internal"
+                        ? "bg-slate-50 text-slate-600 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-blue-500"
+                    }`}
                   />
                 </div>
                 <div>
@@ -985,6 +1061,14 @@ function UsersPageContent() {
                       const selectedGroupId = e.target.value;
                       const selectedGroup = groups.find(g => g.id === selectedGroupId);
                       
+                      if (userType === "internal") {
+                        setCreateForm(f => ({
+                          ...f,
+                          groupId: selectedGroupId
+                        }));
+                        return;
+                      }
+
                       let dept = createForm.department;
                       if (selectedGroup?.role === "Admin") dept = "Ban Giám Đốc";
                       if (selectedGroup?.role === "PM") dept = "Phòng Quản lý dự án";
@@ -1000,9 +1084,11 @@ function UsersPageContent() {
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 bg-white cursor-pointer"
                   >
                     <option value="">-- Chọn nhóm phân quyền --</option>
-                    {groups.map(g => (
-                      <option key={g.id} value={g.id}>{g.name} ({g.role})</option>
-                    ))}
+                    {groups
+                      .filter(g => (userType === "internal" ? g.role !== "Customer" : true))
+                      .map(g => (
+                        <option key={g.id} value={g.id}>{g.name} ({g.role})</option>
+                      ))}
                   </select>
                 </div>
               </div>
@@ -1037,13 +1123,25 @@ function UsersPageContent() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">Phòng ban / Đơn vị</label>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide mb-1.5">
+                    Phòng ban / Đơn vị
+                    {userType === "internal" && <Lock size={11} className="inline ml-1 text-slate-400" />}
+                  </label>
                   <input
                     type="text"
+                    disabled={userType === "internal"}
+                    readOnly={userType === "internal"}
                     value={createForm.department}
-                    onChange={e => setCreateForm(f => ({ ...f, department: e.target.value }))}
-                    placeholder="VD: Phòng Kỹ thuật, Tên công ty..."
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={e => {
+                      if (userType === "internal") return;
+                      setCreateForm(f => ({ ...f, department: e.target.value }));
+                    }}
+                    placeholder={userType === "internal" ? "Tự động lấy từ bảng Nhân sự" : "VD: Phòng Kỹ thuật, Tên công ty..."}
+                    className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
+                      userType === "internal"
+                        ? "bg-slate-50 text-slate-600 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-blue-500"
+                    }`}
                   />
                 </div>
 
@@ -1151,6 +1249,10 @@ function UsersPageContent() {
                         key={g.id}
                         onClick={() => {
                           setSelectedRoleGroupId(g.id);
+                          if (roleTargetNhanSu && g.role !== "Customer") {
+                            setRoleDepartment((roleTargetNhanSu.bo_phan || "").trim());
+                            return;
+                          }
                           if (g.role === "Admin" && !roleDepartment) setRoleDepartment("Ban Giám Đốc");
                           if (g.role === "PM" && !roleDepartment) setRoleDepartment("Phòng Quản lý dự án");
                           if (g.role === "Technical" && !roleDepartment) setRoleDepartment("Phòng Kỹ thuật & Support");
@@ -1235,18 +1337,39 @@ function UsersPageContent() {
               })()}
 
               {/* Department field */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
-                  Phòng ban / Đơn vị
-                </label>
-                <input
-                  type="text"
-                  value={roleDepartment}
-                  onChange={e => setRoleDepartment(e.target.value)}
-                  placeholder="VD: Ban Giám Đốc, Phòng Kỹ thuật, Tên khách hàng..."
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              {(() => {
+                const selectedGroupObj = groups.find(g => g.id === selectedRoleGroupId);
+                const isDeptLockedByNhanSu = Boolean(roleTargetNhanSu && selectedGroupObj?.role !== "Customer");
+                return (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
+                      Phòng ban / Đơn vị
+                      {isDeptLockedByNhanSu && <Lock size={11} className="inline ml-1 text-slate-400" />}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isDeptLockedByNhanSu}
+                      readOnly={isDeptLockedByNhanSu}
+                      value={isDeptLockedByNhanSu ? (roleTargetNhanSu?.bo_phan || "") : roleDepartment}
+                      onChange={e => {
+                        if (isDeptLockedByNhanSu) return;
+                        setRoleDepartment(e.target.value);
+                      }}
+                      placeholder="VD: Ban Giám Đốc, Phòng Kỹ thuật, Tên khách hàng..."
+                      className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
+                        isDeptLockedByNhanSu
+                          ? "bg-slate-50 text-slate-600 cursor-not-allowed"
+                          : "focus:ring-2 focus:ring-indigo-500"
+                      }`}
+                    />
+                    {isDeptLockedByNhanSu && (
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Phòng ban được đồng bộ cố định theo bảng Danh sách Nhân sự.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button

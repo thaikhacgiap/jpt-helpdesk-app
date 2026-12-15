@@ -158,30 +158,47 @@ export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemU
   return withCache<SystemUser[]>(
     "auth_users:all",
     async () => {
-      const { data, error } = await supabase
-        .from("system_users")
-        .select("*")
-        .order("created_at", { ascending: true });
+      const [{ data, error }, { data: nsData }] = await Promise.all([
+        supabase
+          .from("system_users")
+          .select("*")
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("nhan_su")
+          .select("email, ten_nhan_su, so_dien_thoai, bo_phan"),
+      ]);
       
       if (error) {
         console.error("Error fetching system users:", error);
         return SEED_USERS;
       }
 
-      return (data || []).map(u => ({
-        id: u.id,
-        email: u.email,
-        name: u.name,
-        phone: u.phone,
-        role: u.role,
-        roleLabel: u.role_label,
-        department: u.department,
-        active: u.active,
-        password: u.password,
-        groupId: u.group_id,
-        customerId: u.customer_id,
-        created_at: u.created_at
-      }));
+      const nsByEmail = new Map<string, { ten_nhan_su: string; so_dien_thoai: string | null; bo_phan: string | null }>();
+      (nsData || []).forEach((ns: any) => {
+        if (ns.email) {
+          nsByEmail.set(ns.email.toLowerCase().trim(), ns);
+        }
+      });
+
+      return (data || []).map(u => {
+        const nsMatch = u.role !== "Customer" && u.email
+          ? nsByEmail.get(u.email.toLowerCase().trim())
+          : undefined;
+        return {
+          id: u.id,
+          email: u.email,
+          name: nsMatch?.ten_nhan_su?.trim() || u.name,
+          phone: nsMatch ? (nsMatch.so_dien_thoai || "").trim() : u.phone,
+          role: u.role,
+          roleLabel: u.role_label,
+          department: nsMatch ? (nsMatch.bo_phan || "").trim() : u.department,
+          active: u.active,
+          password: u.password,
+          groupId: u.group_id,
+          customerId: u.customer_id,
+          created_at: u.created_at
+        };
+      });
     },
     300,
     forceRefresh
@@ -228,14 +245,52 @@ export async function login(email: string, password?: string): Promise<{ success
     .select("*")
     .eq("id", userData.group_id)
     .maybeSingle();
+
+  const resolvedRole = groupData ? groupData.role : userData.role;
+  let resolvedName = userData.name;
+  let resolvedPhone = userData.phone;
+  let resolvedDepartment = userData.department;
+
+  // Đồng bộ cố định Họ tên, SĐT, Phòng ban từ bảng Danh sách Nhân sự cho tài khoản nội bộ
+  if (resolvedRole !== "Customer") {
+    const { data: nsMatch } = await supabase
+      .from("nhan_su")
+      .select("ten_nhan_su, so_dien_thoai, bo_phan")
+      .ilike("email", userData.email.trim())
+      .maybeSingle();
+
+    if (nsMatch) {
+      if (nsMatch.ten_nhan_su) resolvedName = nsMatch.ten_nhan_su.trim();
+      if (nsMatch.so_dien_thoai !== null && nsMatch.so_dien_thoai !== undefined) {
+        resolvedPhone = nsMatch.so_dien_thoai.trim();
+      }
+      if (nsMatch.bo_phan) resolvedDepartment = nsMatch.bo_phan.trim();
+
+      if (
+        resolvedName !== userData.name ||
+        (resolvedPhone || "") !== (userData.phone || "") ||
+        (resolvedDepartment || "") !== (userData.department || "")
+      ) {
+        supabase
+          .from("system_users")
+          .update({
+            name: resolvedName,
+            phone: resolvedPhone || "",
+            department: resolvedDepartment || "",
+          })
+          .eq("id", userData.id)
+          .then(() => {});
+      }
+    }
+  }
   
   const session: UserSession = {
     email: userData.email,
-    name: userData.name,
-    role: groupData ? groupData.role : userData.role,
+    name: resolvedName,
+    role: resolvedRole,
     roleLabel: groupData ? groupData.name : userData.role_label,
-    department: userData.department,
-    phone: userData.phone,
+    department: resolvedDepartment,
+    phone: resolvedPhone,
     customerId: userData.customer_id,
     permissions: groupData ? groupData.permissions : [],
     loginAt: new Date().toISOString()
@@ -332,15 +387,45 @@ export async function createUser(data: Omit<SystemUser, 'id' | 'role' | 'roleLab
 
   const role = groupData ? groupData.role : (data.role || "Technical");
   const roleLabel = groupData ? groupData.name : (data.roleLabel || "Kỹ sư Kỹ thuật");
+  const normalizedEmail = data.email.toLowerCase().trim();
+
+  let finalName = data.name.trim();
+  let finalPhone = (data.phone || "").trim();
+  let finalDepartment = (data.department || "").trim();
+
+  // Tài khoản nội bộ bắt buộc lấy thông tin khớp từ bảng Danh sách Nhân sự
+  if (role !== "Customer") {
+    const { data: nsMatch, error: nsErr } = await supabase
+      .from("nhan_su")
+      .select("ten_nhan_su, email, so_dien_thoai, bo_phan")
+      .ilike("email", normalizedEmail)
+      .maybeSingle();
+
+    if (nsErr) {
+      console.error("Error verifying nhan_su on createUser:", nsErr);
+      return { success: false, error: "Lỗi hệ thống khi đối chiếu Danh sách Nhân sự." };
+    }
+
+    if (!nsMatch) {
+      return {
+        success: false,
+        error: "Tài khoản nội bộ phải được chọn từ bảng Danh sách Nhân sự (không tìm thấy email tương ứng).",
+      };
+    }
+
+    finalName = (nsMatch.ten_nhan_su || "").trim();
+    finalPhone = (nsMatch.so_dien_thoai || "").trim();
+    finalDepartment = (nsMatch.bo_phan || "").trim();
+  }
 
   const newUser = {
     id: `u-${Date.now()}`,
-    email: data.email.toLowerCase().trim(),
-    name: data.name,
-    phone: data.phone,
+    email: normalizedEmail,
+    name: finalName,
+    phone: finalPhone,
     role: role,
     role_label: roleLabel,
-    department: data.department,
+    department: finalDepartment,
     active: data.active,
     password: data.password,
     group_id: data.groupId,
@@ -445,7 +530,32 @@ export async function updateUserRole(
     role_label: groupData.name,
   };
 
-  if (department !== undefined) {
+  // Đối với nhân sự nội bộ, giữ đồng bộ thông tin từ bảng Danh sách Nhân sự
+  if (groupData.role !== "Customer") {
+    const { data: targetUser } = await supabase
+      .from("system_users")
+      .select("email")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (targetUser?.email) {
+      const { data: nsMatch } = await supabase
+        .from("nhan_su")
+        .select("ten_nhan_su, so_dien_thoai, bo_phan")
+        .ilike("email", targetUser.email.trim())
+        .maybeSingle();
+
+      if (nsMatch) {
+        if (nsMatch.ten_nhan_su) updates.name = nsMatch.ten_nhan_su.trim();
+        updates.phone = (nsMatch.so_dien_thoai || "").trim();
+        updates.department = (nsMatch.bo_phan || "").trim();
+      } else if (department !== undefined) {
+        updates.department = department;
+      }
+    } else if (department !== undefined) {
+      updates.department = department;
+    }
+  } else if (department !== undefined) {
     updates.department = department;
   }
 
@@ -700,11 +810,74 @@ export async function changeCurrentUserPassword(
 }
 
 /**
- * Update profile details (Name, Phone, Department) for current user
+ * Sync current user's name, phone, and department from nhan_su (if matched by email)
+ */
+export async function syncCurrentUserFromNhanSu(
+  email: string
+): Promise<{ matched: boolean; updatedUser?: UserSession; nhanSu?: { ma_nhan_su?: string; ten_nhan_su: string; so_dien_thoai?: string; bo_phan?: string } }> {
+  try {
+    const cleanEmail = email.toLowerCase().trim();
+    const { data: nsMatch } = await supabase
+      .from("nhan_su")
+      .select("ma_nhan_su, ten_nhan_su, so_dien_thoai, bo_phan")
+      .ilike("email", cleanEmail)
+      .maybeSingle();
+
+    if (!nsMatch) return { matched: false };
+
+    const syncedName = (nsMatch.ten_nhan_su || "").trim();
+    const syncedPhone = (nsMatch.so_dien_thoai || "").trim();
+    const syncedDept = (nsMatch.bo_phan || "").trim();
+
+    const { data: userData } = await supabase
+      .from("system_users")
+      .select("id, name, phone, department")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+
+    if (
+      userData &&
+      ((syncedName && syncedName !== userData.name) ||
+        syncedPhone !== (userData.phone || "") ||
+        (syncedDept && syncedDept !== (userData.department || "")))
+    ) {
+      await supabase
+        .from("system_users")
+        .update({
+          ...(syncedName ? { name: syncedName } : {}),
+          phone: syncedPhone,
+          ...(syncedDept ? { department: syncedDept } : {}),
+        })
+        .eq("id", userData.id);
+    }
+
+    const current = getCurrentUser();
+    if (current && isClient() && current.email.toLowerCase().trim() === cleanEmail) {
+      const updatedSession: UserSession = {
+        ...current,
+        name: syncedName || current.name,
+        phone: syncedPhone,
+        department: syncedDept || current.department,
+      };
+      localStorage.setItem("jpt_auth_session", JSON.stringify(updatedSession));
+      return { matched: true, updatedUser: updatedSession, nhanSu: nsMatch };
+    }
+
+    return { matched: true, nhanSu: nsMatch };
+  } catch (err) {
+    console.warn("syncCurrentUserFromNhanSu warning:", err);
+    return { matched: false };
+  }
+}
+
+/**
+ * Update profile details for current user.
+ * Note: Họ và tên không được phép tự đổi (luôn đồng bộ theo bảng Danh sách Nhân sự).
+ * Với nhân sự nội bộ có trong bảng nhan_su, SĐT và Phòng ban cũng được khóa theo nhan_su.
  */
 export async function updateCurrentUserProfile(
   email: string,
-  updates: { name?: string; phone?: string; department?: string }
+  updates: { phone?: string; department?: string }
 ): Promise<{ success: boolean; updatedUser?: UserSession; error?: string }> {
   try {
     const cleanEmail = email.toLowerCase().trim();
@@ -718,8 +891,21 @@ export async function updateCurrentUserProfile(
       return { success: false, error: "Không tìm thấy thông tin tài khoản." };
     }
 
+    // Kiểm tra xem tài khoản có thuộc bảng Nhân sự không
+    const { data: nsMatch } = await supabase
+      .from("nhan_su")
+      .select("ten_nhan_su, so_dien_thoai, bo_phan")
+      .ilike("email", cleanEmail)
+      .maybeSingle();
+
+    if (nsMatch) {
+      return {
+        success: false,
+        error: "Thông tin nhân sự nội bộ được đồng bộ cố định từ bảng Danh sách Nhân sự và không thể tự chỉnh sửa tại đây.",
+      };
+    }
+
     const payload: any = {};
-    if (updates.name !== undefined) payload.name = updates.name.trim();
     if (updates.phone !== undefined) payload.phone = updates.phone.trim();
     if (updates.department !== undefined) payload.department = updates.department.trim();
 
@@ -736,7 +922,6 @@ export async function updateCurrentUserProfile(
     if (current && isClient()) {
       const updatedSession: UserSession = {
         ...current,
-        name: updates.name !== undefined ? updates.name.trim() : current.name,
         phone: updates.phone !== undefined ? updates.phone.trim() : current.phone,
         department: updates.department !== undefined ? updates.department.trim() : current.department,
       };

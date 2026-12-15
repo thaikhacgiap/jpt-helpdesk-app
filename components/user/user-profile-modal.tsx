@@ -24,6 +24,7 @@ import {
   getCurrentUser,
   changeCurrentUserPassword,
   updateCurrentUserProfile,
+  syncCurrentUserFromNhanSu,
 } from "@/lib/auth-operations";
 
 interface UserProfileModalProps {
@@ -44,6 +45,8 @@ export default function UserProfileModal({
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [department, setDepartment] = useState("");
+  const [isSyncedFromNhanSu, setIsSyncedFromNhanSu] = useState(false);
+  const [nhanSuCode, setNhanSuCode] = useState<string>("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -61,10 +64,29 @@ export default function UserProfileModal({
     if (isOpen) {
       const current = getCurrentUser();
       setUser(current);
+      setIsSyncedFromNhanSu(false);
+      setNhanSuCode("");
       if (current) {
         setName(current.name || "");
         setPhone(current.phone || "");
         setDepartment(current.department || "");
+
+        // Tự động đối chiếu và đồng bộ Họ tên, SĐT, Phòng ban từ bảng Danh sách Nhân sự
+        if (current.role !== "Customer") {
+          syncCurrentUserFromNhanSu(current.email).then((res) => {
+            if (res.matched && res.nhanSu) {
+              setIsSyncedFromNhanSu(true);
+              setNhanSuCode(res.nhanSu.ma_nhan_su || "");
+              setName(res.nhanSu.ten_nhan_su || current.name || "");
+              setPhone(res.nhanSu.so_dien_thoai || "");
+              setDepartment(res.nhanSu.bo_phan || current.department || "");
+              if (res.updatedUser) {
+                setUser(res.updatedUser);
+                onUserUpdated?.(res.updatedUser);
+              }
+            }
+          });
+        }
       }
       setProfileMsg(null);
       setPassMsg(null);
@@ -89,8 +111,7 @@ export default function UserProfileModal({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
-      setProfileMsg({ type: "error", text: "Vui lòng nhập họ và tên." });
+    if (isSyncedFromNhanSu || user.role !== "Customer") {
       return;
     }
 
@@ -98,7 +119,6 @@ export default function UserProfileModal({
     setProfileMsg(null);
     try {
       const res = await updateCurrentUserProfile(user.email, {
-        name: name.trim(),
         phone: phone.trim(),
         department: department.trim(),
       });
@@ -266,22 +286,32 @@ export default function UserProfileModal({
                 </div>
               )}
 
+              {user.role !== "Customer" && (
+                <div className="p-3 rounded-xl border border-blue-100 bg-blue-50/70 text-blue-800 text-xs flex items-start gap-2">
+                  <Lock size={14} className="text-blue-600 shrink-0 mt-0.5" />
+                  <span>
+                    Thông tin cá nhân (Họ và tên, Email, SĐT, Phòng ban) được lấy trực tiếp từ <strong>Danh sách Nhân sự</strong>
+                    {nhanSuCode ? ` (${nhanSuCode})` : ""} và không thể tự chỉnh sửa tại đây.
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Họ và tên */}
+                {/* Họ và tên (Readonly — lấy từ bảng Nhân sự) */}
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <User size={13} className="text-teal-600" />
+                    <User size={13} className="text-slate-500" />
                     <span>Họ và tên</span>
-                    <span className="text-red-500">*</span>
+                    <Lock size={11} className="text-slate-400" />
                   </label>
                   <input
                     type="text"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                    placeholder="Nhập họ và tên..."
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-hidden bg-white font-medium"
+                    disabled
+                    readOnly
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 text-slate-600 cursor-not-allowed font-semibold"
                   />
+                  <p className="text-[10px] text-slate-400">Họ và tên lấy cố định theo bảng Danh sách Nhân sự, không được phép thay đổi.</p>
                 </div>
 
                 {/* Email đăng nhập (Readonly) */}
@@ -303,30 +333,44 @@ export default function UserProfileModal({
                 {/* Số điện thoại */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Phone size={13} className="text-teal-600" />
+                    <Phone size={13} className={user.role !== "Customer" ? "text-slate-500" : "text-teal-600"} />
                     <span>Số điện thoại</span>
+                    {user.role !== "Customer" && <Lock size={11} className="text-slate-400" />}
                   </label>
                   <input
                     type="tel"
                     value={phone}
+                    disabled={user.role !== "Customer"}
+                    readOnly={user.role !== "Customer"}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="09xx xxx xxx"
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-hidden bg-white font-mono"
+                    placeholder={user.role !== "Customer" ? "Chưa cập nhật trong Nhân sự" : "09xx xxx xxx"}
+                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-xl font-mono ${
+                      user.role !== "Customer"
+                        ? "bg-slate-50 text-slate-500 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-hidden bg-white"
+                    }`}
                   />
                 </div>
 
                 {/* Phòng ban */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Building size={13} className="text-teal-600" />
+                    <Building size={13} className={user.role !== "Customer" ? "text-slate-500" : "text-teal-600"} />
                     <span>Phòng ban</span>
+                    {user.role !== "Customer" && <Lock size={11} className="text-slate-400" />}
                   </label>
                   <input
                     type="text"
                     value={department}
+                    disabled={user.role !== "Customer"}
+                    readOnly={user.role !== "Customer"}
                     onChange={(e) => setDepartment(e.target.value)}
-                    placeholder="Phòng Kỹ thuật, Ban Giám Đốc..."
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-hidden bg-white"
+                    placeholder={user.role !== "Customer" ? "Đồng bộ từ bảng Nhân sự" : "Tên đơn vị / phòng ban..."}
+                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-xl ${
+                      user.role !== "Customer"
+                        ? "bg-slate-50 text-slate-500 cursor-not-allowed"
+                        : "focus:ring-2 focus:ring-teal-500 focus:border-teal-500 outline-hidden bg-white"
+                    }`}
                   />
                 </div>
 
@@ -365,23 +409,25 @@ export default function UserProfileModal({
                 >
                   Đóng
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="px-5 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
-                >
-                  {savingProfile ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      <span>Đang lưu...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save size={13} />
-                      <span>Lưu thông tin</span>
-                    </>
-                  )}
-                </button>
+                {user.role === "Customer" && (
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="px-5 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-teal-600/20 cursor-pointer"
+                  >
+                    {savingProfile ? (
+                      <>
+                        <Loader2 size={13} className="animate-spin" />
+                        <span>Đang lưu...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save size={13} />
+                        <span>Lưu thông tin</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </form>
           )}
