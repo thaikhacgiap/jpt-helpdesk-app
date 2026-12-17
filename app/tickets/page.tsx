@@ -10,7 +10,7 @@ import { fetchAllAvailableRequests } from "@/components/common/request-search-se
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
-import { getCurrentUser } from "@/lib/auth-operations";
+import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import ContractSearchSelect from "@/components/common/contract-search-select";
 import {
@@ -735,6 +735,12 @@ export default function TicketsPage() {
   const [dbCustomers, setDbCustomers] = useState<Customer[]>([]);
   const [dbContracts, setDbContracts] = useState<Contract[]>([]);
   const [dbNhanSu, setDbNhanSu] = useState<NhanSu[]>([]);
+  const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
+  const canDeleteTicket = canDeleteResource(currentUserRole, "ticket");
+
+  useEffect(() => {
+    setCurrentUserRole(getCurrentUser()?.role ?? null);
+  }, []);
 
   // Column Orders, Visibility, Widths, and Templates
   const [columnOrder, setColumnOrder] = useState<string[]>(DEFAULT_COLUMN_ORDER);
@@ -1239,6 +1245,10 @@ export default function TicketsPage() {
   };
 
   const handleDeleteTicket = async (ticket: Ticket) => {
+    if (!canDeleteResource(getCurrentUser()?.role, "ticket")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa ticket.");
+      return;
+    }
     const confirmMsg = `Bạn có chắc chắn muốn xóa ticket "${ticket.ticket_id}${ticket.title ? ' - ' + ticket.title : ''}" không? Thao tác này không thể khôi phục.`;
     if (!window.confirm(confirmMsg)) return;
 
@@ -1261,6 +1271,10 @@ export default function TicketsPage() {
   };
 
   const handleBulkDelete = async () => {
+    if (!canDeleteResource(getCurrentUser()?.role, "ticket")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa ticket.");
+      return;
+    }
     if (selectedRowIds.length === 0) return;
     const confirmMsg = `Bạn có chắc chắn muốn xóa ${selectedRowIds.length} ticket đã chọn không? Thao tác này không thể khôi phục.`;
     if (!window.confirm(confirmMsg)) return;
@@ -2613,13 +2627,15 @@ export default function TicketsPage() {
             >
               Hủy chọn
             </button>
-            <button
-              onClick={handleBulkDelete}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5 transition shadow-xs cursor-pointer"
-            >
-              <Trash2 size={12} />
-              <span>Xóa {selectedRowIds.length} ticket đã chọn</span>
-            </button>
+            {canDeleteTicket && (
+              <button
+                onClick={handleBulkDelete}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5 transition shadow-xs cursor-pointer"
+              >
+                <Trash2 size={12} />
+                <span>Xóa {selectedRowIds.length} ticket đã chọn</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2894,19 +2910,21 @@ export default function TicketsPage() {
                           >
                             <Pencil size={13} />
                           </Link>
-                          <button 
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteTicket(ticket);
-                            }}
-                            disabled={deletingTicketId === (ticket.id || ticket.ticket_id)}
-                            className={`hover:text-red-500 transition p-1.5 rounded-lg hover:bg-red-50 cursor-pointer ${
-                              deletingTicketId === (ticket.id || ticket.ticket_id) ? "opacity-40 pointer-events-none text-red-300" : ""
-                            }`}
-                            title="Xóa ticket"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canDeleteTicket && (
+                            <button 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteTicket(ticket);
+                              }}
+                              disabled={deletingTicketId === (ticket.id || ticket.ticket_id)}
+                              className={`hover:text-red-500 transition p-1.5 rounded-lg hover:bg-red-50 cursor-pointer ${
+                                deletingTicketId === (ticket.id || ticket.ticket_id) ? "opacity-40 pointer-events-none text-red-300" : ""
+                              }`}
+                              title="Xóa ticket"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                           <button className="hover:text-slate-700 transition p-1.5 rounded-lg hover:bg-slate-100" title="Thêm">
                             <MoreVertical size={13} />
                           </button>

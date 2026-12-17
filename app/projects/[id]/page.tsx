@@ -56,7 +56,7 @@ import CustomerSearchSelect from "@/components/common/customer-search-select";
 import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
 import { uploadFileToStorage, deleteFileFromStorage, formatFileSize } from "@/lib/storage-service";
-import { getCurrentUser } from "@/lib/auth-operations";
+import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
 import { createRequest } from "@/lib/request-operations";
 import {
   ArrowLeft,
@@ -503,6 +503,12 @@ export default function ProjectDetailPage() {
 
   // Header overflow menu, Quick Description edit & Risks Modal States
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
+  const canDeleteProject = canDeleteResource(currentUserRole, "project");
+
+  useEffect(() => {
+    setCurrentUserRole(getCurrentUser()?.role ?? null);
+  }, []);
   const [isEditingOnlyDesc, setIsEditingOnlyDesc] = useState(false);
   const [quickDescDraft, setQuickDescDraft] = useState("");
   const [isRiskModalOpen, setIsRiskModalOpen] = useState(false);
@@ -758,6 +764,10 @@ export default function ProjectDetailPage() {
 
   const handleDeleteProject = async () => {
     if (!project) return;
+    if (!canDeleteResource(getCurrentUser()?.role, "project")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa dự án.");
+      return;
+    }
     if (window.confirm(`Bạn có chắc chắn muốn xóa dự án "${project.name}" (${project.code})? Toàn bộ kế hoạch, tài liệu và nhật ký sẽ bị xóa vĩnh viễn.`)) {
       await deleteProject(project.id);
       router.push("/projects");
@@ -3862,18 +3872,22 @@ export default function ProjectDetailPage() {
                         <ArrowLeft size={13} className="text-slate-400" />
                         <span>Danh sách dự án</span>
                       </Link>
-                      <div className="my-1 border-t border-slate-100" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsHeaderMenuOpen(false);
-                          handleDeleteProject();
-                        }}
-                        className="w-full px-3.5 py-2 text-left text-red-600 hover:bg-red-50 font-semibold flex items-center gap-2 cursor-pointer"
-                      >
-                        <Trash2 size={13} />
-                        <span>Xóa dự án</span>
-                      </button>
+                      {canDeleteProject && (
+                        <>
+                          <div className="my-1 border-t border-slate-100" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeaderMenuOpen(false);
+                              handleDeleteProject();
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-red-600 hover:bg-red-50 font-semibold flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                            <span>Xóa dự án</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </>
                 )}

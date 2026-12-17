@@ -24,7 +24,7 @@ import { fetchContractsByCustomer, fetchContracts, Contract } from "@/lib/contra
 import { fetchProjects, Project } from "@/lib/project-operations";
 import AttachmentUploader from "@/components/common/attachment-uploader";
 import { AttachedFile } from "@/lib/storage-service";
-import { getCurrentUser } from "@/lib/auth-operations";
+import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
 import { supabase } from "@/lib/supabase";
 import { invalidateCache } from "@/lib/cache";
 import { 
@@ -173,6 +173,13 @@ export default function RequestsPage() {
   };
 
   // Modal States
+  const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
+  const canDeleteRequest = canDeleteResource(currentUserRole, "request");
+
+  useEffect(() => {
+    setCurrentUserRole(getCurrentUser()?.role ?? null);
+  }, []);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingRequest, setEditingRequest] = useState<RequestTask | null>(null);
   const [editingCustomerTicket, setEditingCustomerTicket] = useState<ServiceTicket | null>(null);
@@ -1008,6 +1015,10 @@ export default function RequestsPage() {
   };
 
   const handleCustomerDelete = async (ticket: ServiceTicket) => {
+    if (!canDeleteResource(getCurrentUser()?.role, "request")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa yêu cầu.");
+      return;
+    }
     try {
       // Check if there is an active ticket attached/linked to this request
       const ticketIdToCheck = ticket.ticket_id;
@@ -1058,6 +1069,10 @@ export default function RequestsPage() {
   };
 
   const handleDelete = async (req: RequestTask) => {
+    if (!canDeleteResource(getCurrentUser()?.role, "request")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa yêu cầu.");
+      return;
+    }
     try {
       // Check if any ticket is linked to this request code in Supabase
       const { data: linkedTickets, error } = await supabase
@@ -1649,13 +1664,15 @@ export default function RequestsPage() {
                             <Pencil size={13} />
                           </button>
 
-                          <button
-                            onClick={() => handleCustomerDelete(t)}
-                            className="p-1 hover:bg-red-50 text-slate-400 hover:text-red-500 rounded transition cursor-pointer"
-                            title="Xóa yêu cầu"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canDeleteRequest && (
+                            <button
+                              onClick={() => handleCustomerDelete(t)}
+                              className="p-1 hover:bg-red-50 text-slate-400 hover:text-red-500 rounded transition cursor-pointer"
+                              title="Xóa yêu cầu"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1895,13 +1912,15 @@ export default function RequestsPage() {
                         >
                           <Pencil size={13} />
                         </button>
-                        <button
-                          onClick={() => handleDelete(req)}
-                          className="p-1 hover:bg-slate-100 text-slate-400 hover:text-red-500 rounded transition cursor-pointer"
-                          title="Xóa yêu cầu"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {canDeleteRequest && (
+                          <button
+                            onClick={() => handleDelete(req)}
+                            className="p-1 hover:bg-slate-100 text-slate-400 hover:text-red-500 rounded transition cursor-pointer"
+                            title="Xóa yêu cầu"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -2849,7 +2868,7 @@ export default function RequestsPage() {
 
               {/* Buttons Footer */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-4 border-t border-slate-100 shrink-0">
-                {editingRequest ? (
+                {editingRequest && canDeleteRequest ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -3309,7 +3328,7 @@ export default function RequestsPage() {
 
               {/* Buttons Footer */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 shrink-0">
-                {editingCustomerTicket ? (
+                {editingCustomerTicket && canDeleteRequest ? (
                   <button
                     type="button"
                     onClick={() => {

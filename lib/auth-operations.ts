@@ -55,9 +55,9 @@ const SEED_GROUPS: UserGroup[] = [
   {
     id: "g-3",
     name: "Đội Kỹ thuật & Support",
-    description: "Nhóm kỹ thuật tiếp nhận vé hỗ trợ và triển khai bảo trì",
+    description: "Nhóm kỹ thuật tiếp nhận vé hỗ trợ, triển khai bảo trì và theo dõi dự án",
     role: "Technical",
-    permissions: ["/dashboard", "/requests", "/tickets", "/maintenance"]
+    permissions: ["/dashboard", "/requests", "/tickets", "/maintenance", "/projects"]
   },
   {
     id: "g-4",
@@ -142,7 +142,19 @@ export async function fetchGroups(forceRefresh: boolean = false): Promise<UserGr
         console.error("Error fetching user groups:", error);
         return SEED_GROUPS;
       }
-      return data || [];
+      return (data || []).map((g: any) => {
+        const perms: string[] = Array.isArray(g.permissions) ? [...g.permissions] : [];
+        // Đảm bảo nhóm Kỹ thuật & Support có quyền truy cập Dự án (/projects)
+        if (g.role === "Technical" && !perms.includes("/projects")) {
+          perms.push("/projects");
+          supabase
+            .from("user_groups")
+            .update({ permissions: perms })
+            .eq("id", g.id)
+            .then(() => {});
+        }
+        return { ...g, permissions: perms };
+      });
     },
     300,
     forceRefresh
@@ -284,6 +296,20 @@ export async function login(email: string, password?: string): Promise<{ success
     }
   }
   
+  const resolvedPermissions: string[] = Array.isArray(groupData?.permissions)
+    ? [...groupData.permissions]
+    : [];
+  if (resolvedRole === "Technical" && !resolvedPermissions.includes("/projects")) {
+    resolvedPermissions.push("/projects");
+    if (groupData?.id) {
+      supabase
+        .from("user_groups")
+        .update({ permissions: resolvedPermissions })
+        .eq("id", groupData.id)
+        .then(() => {});
+    }
+  }
+
   const session: UserSession = {
     email: userData.email,
     name: resolvedName,
@@ -292,7 +318,7 @@ export async function login(email: string, password?: string): Promise<{ success
     department: resolvedDepartment,
     phone: resolvedPhone,
     customerId: userData.customer_id,
-    permissions: groupData ? groupData.permissions : [],
+    permissions: resolvedPermissions,
     loginAt: new Date().toISOString()
   };
 
@@ -332,6 +358,11 @@ export function hasAccess(role: UserSession["role"], pathname: string): boolean 
 
   if (role === "Admin") return true;
 
+  // Tài khoản Kỹ thuật & Support luôn được phép vào phân hệ Dự án (/projects)
+  if (role === "Technical" && (path === "/projects" || path.startsWith("/projects/"))) {
+    return true;
+  }
+
   const session = getCurrentUser();
   if (!session) return false;
 
@@ -349,7 +380,7 @@ export function hasAccess(role: UserSession["role"], pathname: string): boolean 
   }
 
   if (role === "Technical") {
-    const techAllowedPaths = ["/dashboard", "/requests", "/tickets", "/maintenance", "/notifications"];
+    const techAllowedPaths = ["/dashboard", "/requests", "/tickets", "/maintenance", "/projects", "/notifications"];
     return techAllowedPaths.some(p => path === p || path.startsWith(p + "/"));
   }
 
@@ -358,6 +389,19 @@ export function hasAccess(role: UserSession["role"], pathname: string): boolean 
   }
 
   return false;
+}
+
+export function canDeleteResource(
+  role: UserSession["role"] | undefined | null,
+  resource: "request" | "ticket" | "project"
+): boolean {
+  if (!role) return false;
+  if (role === "Customer") return false;
+  // Tài khoản Kỹ thuật & Support không có quyền xóa Yêu cầu, Ticket, Dự án
+  if (role === "Technical" && (resource === "request" || resource === "ticket" || resource === "project")) {
+    return false;
+  }
+  return true;
 }
 
 // User CRUD Helpers

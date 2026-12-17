@@ -23,6 +23,7 @@ import CustomerSearchSelect from "@/components/common/customer-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { fetchContractsByCustomer, Contract } from "@/lib/contract-operations";
 import { fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
+import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
 import {
   Search,
   Plus,
@@ -106,6 +107,12 @@ export default function ProjectsPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerContracts, setCustomerContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
+  const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
+  const canDeleteProject = canDeleteResource(currentUserRole, "project");
+
+  useEffect(() => {
+    setCurrentUserRole(getCurrentUser()?.role ?? null);
+  }, []);
 
   // Tab State: 4 tabs
   const [activeTab, setActiveTab] = useState<ProjectType>("professional");
@@ -433,6 +440,11 @@ export default function ProjectsPage() {
     e.preventDefault(); // Stop click propagating to Card Link
     e.stopPropagation();
 
+    if (!canDeleteResource(getCurrentUser()?.role, "project")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa dự án.");
+      return;
+    }
+
     if (window.confirm("Bạn có chắc chắn muốn xóa dự án này? Toàn bộ kế hoạch, tài liệu và nhật ký sẽ bị xóa vĩnh viễn.")) {
       setProjects(prev => prev.filter(p => p.id !== id));
       setSelectedRowIds(prev => prev.filter(rid => rid !== id));
@@ -442,6 +454,10 @@ export default function ProjectsPage() {
   };
 
   const handleBulkDelete = async () => {
+    if (!canDeleteResource(getCurrentUser()?.role, "project")) {
+      alert("Tài khoản Kỹ thuật & Support không có quyền xóa dự án.");
+      return;
+    }
     if (selectedRowIds.length === 0) return;
     if (!window.confirm(`Bạn có chắc chắn muốn xóa ${selectedRowIds.length} dự án đã chọn? Toàn bộ kế hoạch, tài liệu và nhật ký sẽ bị xóa vĩnh viễn.`)) {
       return;
@@ -1040,13 +1056,15 @@ return (
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  onClick={(e) => handleDelete(project.id, e)}
-                  className="p-1 hover:text-red-500 hover:bg-red-50 rounded transition duration-150 cursor-pointer"
-                  title="Xóa dự án"
-                >
-                  <Trash2 size={14} />
-                </button>
+                {canDeleteProject && (
+                  <button
+                    onClick={(e) => handleDelete(project.id, e)}
+                    className="p-1 hover:text-red-500 hover:bg-red-50 rounded transition duration-150 cursor-pointer"
+                    title="Xóa dự án"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
                 <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform text-slate-400 group-hover:text-blue-500" />
               </div>
             </div>
@@ -1058,7 +1076,7 @@ return (
         {/* Table Control Strip (matching Ticket Management Table) */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2 flex-wrap">
-            {selectedRowIds.length > 0 && (
+            {canDeleteProject && selectedRowIds.length > 0 && (
               <button
                 type="button"
                 onClick={handleBulkDelete}
@@ -1292,14 +1310,16 @@ return (
                           >
                             <Pencil size={13} />
                           </button>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDelete(project.id, e)}
-                            className="hover:text-red-500 transition p-1.5 rounded-lg hover:bg-red-50 cursor-pointer"
-                            title="Xóa dự án"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canDeleteProject && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleDelete(project.id, e)}
+                              className="hover:text-red-500 transition p-1.5 rounded-lg hover:bg-red-50 cursor-pointer"
+                              title="Xóa dự án"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
