@@ -418,10 +418,16 @@ function InlineStaffCell({
 
   if (isEditing) {
     return (
-      <div ref={containerRef} className="w-full min-w-[150px] max-w-[220px] mx-auto py-0.5">
+      <div
+        ref={containerRef}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className="w-full min-w-[150px] max-w-[220px] mx-auto py-0.5"
+      >
         <StaffSearchSelect
           mode="multiple"
           size="sm"
+          defaultOpen={true}
           staffList={staffList}
           value={value || ""}
           outputFormat="string"
@@ -445,7 +451,11 @@ function InlineStaffCell({
 
   return (
     <div
-      onClick={() => setIsEditing(true)}
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsEditing(true);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
       className="flex items-center justify-center cursor-pointer py-1 px-1.5 rounded hover:bg-blue-50/80 border border-transparent hover:border-blue-300 transition"
       title="Bấm vào để thay đổi người thực hiện"
     >

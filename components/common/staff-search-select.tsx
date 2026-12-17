@@ -20,6 +20,7 @@ export interface StaffSearchSelectProps {
   size?: "sm" | "md";
   dropdownPosition?: "fixed" | "absolute";
   colorClass?: string;
+  defaultOpen?: boolean;
 }
 
 // Global in-memory cache for staff list across component instances
@@ -57,8 +58,9 @@ export default function StaffSearchSelect({
   size = "md",
   dropdownPosition = "fixed",
   colorClass,
+  defaultOpen = false,
 }: StaffSearchSelectProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [searchQuery, setSearchQuery] = useState("");
   const [internalStaffList, setInternalStaffList] = useState<NhanSu[]>(() => {
     if (propStaffList && propStaffList.length > 0) return propStaffList;
@@ -429,23 +431,37 @@ export default function StaffSearchSelect({
       )}
 
       {/* Dropdown Menu */}
-      {isOpen && !disabled &&
+      {isOpen && !disabled && (dropdownPosition !== "fixed" || (mounted && dropdownRect)) &&
         (() => {
+          const dropdownWidth = dropdownRect ? Math.max(dropdownRect.width, 260) : 260;
+          const estimatedHeight = 296;
+          const openUpward =
+            dropdownPosition === "fixed" &&
+            dropdownRect &&
+            dropdownRect.bottom + estimatedHeight > window.innerHeight &&
+            dropdownRect.top > window.innerHeight - dropdownRect.bottom;
+
+          const fixedStyle: React.CSSProperties =
+            dropdownPosition === "fixed" && dropdownRect
+              ? {
+                  position: "fixed",
+                  ...(openUpward
+                    ? { bottom: Math.max(8, window.innerHeight - dropdownRect.top + 4) }
+                    : { top: Math.min(dropdownRect.bottom + 4, window.innerHeight - 120) }),
+                  left: Math.max(8, Math.min(dropdownRect.left, window.innerWidth - dropdownWidth - 8)),
+                  width: dropdownWidth,
+                  zIndex: 9999,
+                }
+              : {};
+
           const dropdownElement = (
             <div
               ref={dropdownRef}
-              style={
-                dropdownPosition === "fixed" && dropdownRect
-                  ? {
-                      position: "fixed",
-                      top: dropdownRect.bottom + 4,
-                      left: Math.max(8, Math.min(dropdownRect.left, window.innerWidth - Math.max(dropdownRect.width, 260) - 8)),
-                      width: Math.max(dropdownRect.width, 260),
-                      zIndex: 9999,
-                    }
-                  : {}
-              }
-              className={`${
+              data-staff-select-portal="true"
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              style={fixedStyle}
+              className={`staff-search-dropdown ${
                 dropdownPosition === "fixed"
                   ? ""
                   : "absolute left-0 right-0 top-full mt-1.5 z-50"
@@ -591,7 +607,8 @@ export default function StaffSearchSelect({
       );
 
       if (dropdownPosition === "fixed" && mounted && typeof document !== "undefined") {
-        return createPortal(dropdownElement, document.body);
+        const portalContainer = (document.fullscreenElement as HTMLElement) || document.body;
+        return createPortal(dropdownElement, portalContainer);
       }
       return dropdownElement;
     })()}
