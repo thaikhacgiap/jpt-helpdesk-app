@@ -210,8 +210,8 @@ function buildResolvedPlanTasks(tasks: ProjectTask[]): ResolvedReportTask[] {
   for (let i = tasks.length - 1; i >= 0; i--) {
     const t = tasks[i];
     const children = childrenMap[i];
-    const ownStart = parseTaskDate(t.startDate) || parseTaskDate(t.actualStartDate);
-    const ownEnd = parseTaskDate(t.endDate) || parseTaskDate(t.actualEndDate);
+    const ownStart = parseTaskDate(t.actualStartDate);
+    const ownEnd = parseTaskDate(t.actualEndDate);
 
     if (children.length === 0) {
       effectiveStart[i] = ownStart;
@@ -1150,7 +1150,7 @@ export default function ProjectReportTab({
   }, [filteredTasks]);
 
   return (
-    <div className="bg-[#f4f5f8] -mx-4 sm:-mx-6 px-4 sm:px-6 py-4 rounded-xl border border-[#dde1e8] text-[#1b2230] text-sm">
+    <div className="bg-[#f4f5f8] -mx-4 sm:-mx-6 px-4 sm:px-6 py-2.5 rounded-xl border border-[#dde1e8] text-[#1b2230] text-sm">
       {/* Staff autocomplete datalist */}
       <datalist id="project-report-staff-list">
         {staffNames.map((name) => (
@@ -1158,59 +1158,54 @@ export default function ProjectReportTab({
         ))}
       </datalist>
 
-      {/* Top Header Bar */}
-      <div className="bg-white border border-[#dde1e8] rounded-xl px-5 py-3.5 mb-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#525b6b]">
-            <span className="truncate max-w-[420px]">
-              Dự án {project.name} / Báo cáo
-            </span>
-            <span className="text-slate-300">·</span>
-            <span className="inline-flex items-center gap-1">
+      {/* Compact Unified Top Toolbar */}
+      <div className="bg-white border border-[#dde1e8] rounded-lg px-3.5 py-2 mb-2.5 shadow-xs">
+        {/* Line 1: Title, Report Code & Action Buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h2 className="text-[15px] font-semibold text-[#1b2230] leading-tight whitespace-nowrap">
+              Báo cáo dự án
+            </h2>
+            <span className="text-slate-300 hidden sm:inline">|</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-[#525b6b]">
               <span>Số:</span>
               <input
                 type="text"
                 value={reportCode}
                 onChange={(e) => setCustomReportCode(e.target.value)}
-                className="px-2 py-0.5 text-xs font-medium text-[#1b2230] bg-slate-50 border border-[#dde1e8] rounded focus:outline-none focus:border-[#1f4fd1] w-40"
+                className="px-2 py-0.5 text-xs font-medium text-[#1b2230] bg-slate-50 border border-[#dde1e8] rounded focus:outline-none focus:border-[#1f4fd1] w-48"
                 title="Chỉnh sửa số báo cáo"
               />
             </span>
           </div>
-          <h2 className="mt-0.5 text-[18px] font-semibold text-[#1b2230] leading-tight">
-            Báo cáo dự án
-          </h2>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsPdfPreviewOpen(true)}
+              className="h-8 px-3 rounded-md text-xs font-semibold border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileDown size={14} />
+              <span>Xuất PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsSendModalOpen(true)}
+              className="h-8 px-3 rounded-md text-xs font-semibold border border-[#1f4fd1] bg-[#1f4fd1] text-white hover:bg-[#1941b0] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Send size={14} />
+              <span>Gửi báo cáo</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsPdfPreviewOpen(true)}
-            className="h-9 px-4 rounded-md text-sm font-semibold border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileDown size={15} />
-            <span>Xuất PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsSendModalOpen(true)}
-            className="h-9 px-4 rounded-md text-sm font-semibold border border-[#1f4fd1] bg-[#1f4fd1] text-white hover:bg-[#1941b0] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Send size={15} />
-            <span>Gửi báo cáo</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content Stack */}
-      <div className="flex flex-col gap-3">
-        {/* Controls Row: Report Mode Tabs + Plan Selector + Period Navigator */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+        {/* Line 2: Report Mode Tabs + Plan Selector + Period Navigator */}
+        <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               role="tablist"
               aria-label="Loại báo cáo"
-              className="inline-flex gap-1 bg-[#e6e9ef] p-1 rounded-lg"
+              className="inline-flex gap-0.5 bg-[#e6e9ef] p-0.5 rounded-md"
             >
               {(
                 [
@@ -1227,7 +1222,7 @@ export default function ProjectReportTab({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setReportMode(tab.id)}
-                    className={`h-9 px-4 rounded-md text-sm font-semibold transition-all cursor-pointer ${
+                    className={`h-7 px-3 rounded text-xs font-semibold transition-all cursor-pointer ${
                       active
                         ? "bg-[#1f4fd1] text-white shadow-xs"
                         : "bg-transparent text-[#1b2230] hover:bg-white/60"
@@ -1240,12 +1235,12 @@ export default function ProjectReportTab({
             </div>
 
             {planOptions.length > 1 && (
-              <div className="inline-flex items-center gap-1.5 bg-white border border-[#cfd5df] rounded-lg px-2.5 h-10">
-                <FolderKanban size={14} className="text-[#525b6b]" />
+              <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-[#cfd5df] rounded-md px-2 h-8">
+                <FolderKanban size={13} className="text-[#525b6b]" />
                 <select
                   value={selectedPlanId}
                   onChange={(e) => setSelectedPlanId(e.target.value)}
-                  className="text-sm font-medium text-[#1b2230] bg-transparent focus:outline-none cursor-pointer"
+                  className="text-xs font-medium text-[#1b2230] bg-transparent focus:outline-none cursor-pointer"
                   aria-label="Chọn bảng kế hoạch"
                 >
                   {planOptions.map((p) => (
@@ -1259,7 +1254,7 @@ export default function ProjectReportTab({
           </div>
 
           {/* Right Period Navigator */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {reportMode !== "overall" ? (
               <>
                 {((reportMode === "week" && !isCurrentWeek) ||
@@ -1267,7 +1262,7 @@ export default function ProjectReportTab({
                   <button
                     type="button"
                     onClick={handleJumpToday}
-                    className="h-9 px-2.5 rounded-md border border-[#cfd5df] bg-white text-xs font-semibold text-[#1f4fd1] hover:bg-blue-50 transition-colors cursor-pointer"
+                    className="h-7 px-2 rounded border border-[#cfd5df] bg-white text-xs font-semibold text-[#1f4fd1] hover:bg-blue-50 transition-colors cursor-pointer"
                   >
                     {reportMode === "week" ? "Tuần này" : "Tháng này"}
                   </button>
@@ -1276,76 +1271,76 @@ export default function ProjectReportTab({
                   type="button"
                   onClick={handlePrevPeriod}
                   aria-label={reportMode === "week" ? "Tuần trước" : "Tháng trước"}
-                  className="h-9 w-9 rounded-md border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-7 w-7 rounded border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 flex items-center justify-center transition-colors cursor-pointer"
                 >
-                  <ChevronLeft size={16} />
+                  <ChevronLeft size={14} />
                 </button>
-                <span className="font-bold text-sm text-[#1b2230] px-1 min-w-[200px] text-center">
+                <span className="font-bold text-xs text-[#1b2230] px-1 min-w-[180px] text-center">
                   {periodInfo.label}
                 </span>
                 <button
                   type="button"
                   onClick={handleNextPeriod}
                   aria-label={reportMode === "week" ? "Tuần sau" : "Tháng sau"}
-                  className="h-9 w-9 rounded-md border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-7 w-7 rounded border border-[#cfd5df] bg-white text-[#1b2230] hover:bg-slate-50 flex items-center justify-center transition-colors cursor-pointer"
                 >
-                  <ChevronRight size={16} />
+                  <ChevronRight size={14} />
                 </button>
               </>
             ) : (
-              <div className="inline-flex items-center gap-1.5 px-3 h-9 rounded-md bg-white border border-[#dde1e8] text-sm font-semibold text-[#1b2230]">
-                <Calendar size={14} className="text-[#1f4fd1]" />
+              <div className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded bg-slate-50 border border-[#dde1e8] text-xs font-semibold text-[#1b2230]">
+                <Calendar size={13} className="text-[#1f4fd1]" />
                 <span>{periodInfo.label}</span>
               </div>
             )}
           </div>
         </div>
+      </div>
 
-        {/* Helper Subtitle */}
-        <div className="text-xs text-[#525b6b]">
-          Lọc từ Bảng kế hoạch: các task có thời gian thực hiện trùng với tuần đang chọn. Báo cáo tháng lọc theo tháng, báo cáo tổng thể lấy toàn bộ task.
-        </div>
-
-        {/* 5 KPI Summary Cards */}
-        <div className="flex flex-wrap gap-3">
-          <div className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex-1 min-w-[150px]">
-            <div className="text-xs text-[#525b6b]">
+      {/* Main Content Stack */}
+      <div className="flex flex-col gap-2.5">
+        {/* 5 Compact KPI Summary Cards */}
+        <div className="flex flex-wrap gap-2">
+          <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-1 min-w-[140px]">
+            <div className="text-[11px] text-[#525b6b] truncate">
               {periodInfo.kpiTotalLabel}
-              {kpi.parentCount > 0 ? ` (gồm ${kpi.parentCount} task lớn)` : ""}
+              {kpi.parentCount > 0 ? ` (${kpi.parentCount} task lớn)` : ""}
             </div>
-            <div className="mt-1 text-[26px] font-bold leading-tight text-[#1b2230]">
+            <div className="mt-0.5 text-lg font-bold leading-tight text-[#1b2230] tabular-nums">
               {kpi.totalCount}
             </div>
           </div>
 
-          <div className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex-1 min-w-[140px]">
-            <div className="text-xs text-[#525b6b]">Hoàn thành</div>
-            <div className="mt-1 text-[26px] font-bold leading-tight text-[#14603a]">
+          <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-1 min-w-[110px]">
+            <div className="text-[11px] text-[#525b6b]">Hoàn thành</div>
+            <div className="mt-0.5 text-lg font-bold leading-tight text-[#14603a] tabular-nums">
               {kpi.completedCount}
             </div>
           </div>
 
-          <div className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex-1 min-w-[140px]">
-            <div className="text-xs text-[#525b6b]">Đang làm</div>
-            <div className="mt-1 text-[26px] font-bold leading-tight text-[#1a3f9e]">
+          <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-1 min-w-[110px]">
+            <div className="text-[11px] text-[#525b6b]">Đang làm</div>
+            <div className="mt-0.5 text-lg font-bold leading-tight text-[#1a3f9e] tabular-nums">
               {kpi.inProgressCount}
             </div>
           </div>
 
-          <div className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex-1 min-w-[140px]">
-            <div className="text-xs text-[#525b6b]">Chưa bắt đầu</div>
-            <div className="mt-1 text-[26px] font-bold leading-tight text-[#414a5a]">
+          <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-1 min-w-[110px]">
+            <div className="text-[11px] text-[#525b6b]">Chưa bắt đầu</div>
+            <div className="mt-0.5 text-lg font-bold leading-tight text-[#414a5a] tabular-nums">
               {kpi.notStartedCount}
             </div>
           </div>
 
-          <div className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex-[2] min-w-[260px]">
-            <div className="text-xs text-[#525b6b]">{periodInfo.kpiProgressLabel}</div>
-            <div className="mt-1 text-[26px] font-bold leading-tight text-[#1b2230]">
-              {kpi.overallProgress}%
+          <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-[2] min-w-[220px] flex flex-col justify-between">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] text-[#525b6b]">{periodInfo.kpiProgressLabel}</span>
+              <span className="text-base font-bold leading-tight text-[#1b2230] tabular-nums">
+                {kpi.overallProgress}%
+              </span>
             </div>
             <div className="mt-1.5 flex items-center gap-2">
-              <div className="flex-1 h-2 rounded bg-[#e6e9ef] overflow-hidden">
+              <div className="flex-1 h-1.5 rounded bg-[#e6e9ef] overflow-hidden">
                 <div
                   className="h-full rounded transition-all duration-300"
                   style={{
@@ -1354,30 +1349,27 @@ export default function ProjectReportTab({
                   }}
                 />
               </div>
-              <span className="w-9 text-right text-xs font-semibold text-[#525b6b]">
-                {kpi.overallProgress}%
-              </span>
             </div>
           </div>
         </div>
 
         {/* Task List Section */}
-        <section className="bg-white border border-[#dde1e8] rounded-[10px] px-4 py-3.5 flex flex-col gap-2">
+        <section className="bg-white border border-[#dde1e8] rounded-lg px-4 py-3 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="m-0 text-[15px] font-semibold text-[#1b2230]">
               {periodInfo.tasksHeading}
             </h3>
             <span className="text-xs text-[#525b6b]">
-              Nguồn: <b>{activePlan?.label || "M-Plan"}</b> · {filteredTasks.length} dòng
+              Nguồn: <b>{activePlan?.label || "M-Plan"}</b> (lọc theo Bắt đầu TT / Kết thúc TT) · {filteredTasks.length} dòng
             </span>
           </div>
 
           {filteredTasks.length === 0 ? (
-            <div className="py-10 px-4 text-center border border-dashed border-[#dde1e8] rounded-lg bg-slate-50/60">
+            <div className="py-8 px-4 text-center border border-dashed border-[#dde1e8] rounded-lg bg-slate-50/60">
               <p className="text-sm font-medium text-[#414a5a]">
                 {resolvedTasks.length === 0
                   ? "Bảng kế hoạch hiện chưa có công việc nào."
-                  : `Không có công việc nào có thời gian thực hiện trùng với ${periodInfo.label}.`}
+                  : `Không có công việc nào có thời gian thực hiện thực tế (TT) trùng với ${periodInfo.label}.`}
               </p>
               {resolvedTasks.length > 0 && reportMode !== "overall" && (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
