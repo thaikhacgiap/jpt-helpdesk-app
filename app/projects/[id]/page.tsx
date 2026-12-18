@@ -45,10 +45,13 @@ import {
   ProjectDiaryEntry,
   ProjectSowItem,
   ProjectRiskItem,
+  ProjectMeeting,
+  ProjectMeetingTemplate,
   ProjectStage,
   PROJECT_STATUS_OPTIONS,
   PROJECT_STAGE_OPTIONS
 } from "@/lib/project-operations";
+import ProjectMeetingsTab from "@/components/projects/project-meetings-tab";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
@@ -485,7 +488,7 @@ export default function ProjectDetailPage() {
   const [allContracts, setAllContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
   const [editLinkSource, setEditLinkSource] = useState<"contract" | "opportunity">("contract");
-  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "gantt" | "timeline" | "document" | "diary">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "gantt" | "timeline" | "document" | "meetings">("overview");
 
   // Overview Tab Edit States
   const [isEditingDesc, setIsEditingDesc] = useState(false);
@@ -770,6 +773,26 @@ export default function ProjectDetailPage() {
     if (!key) return "";
     const found = TABLE_COLUMNS.find(c => c.key === key);
     return found ? found.label : "";
+  };
+
+  const handleSaveProjectMeetings = async (
+    nextMeetings: ProjectMeeting[],
+    nextTemplates?: ProjectMeetingTemplate[]
+  ) => {
+    if (!project) return;
+    lastLocalActionTime.current = Date.now();
+    const updates: {
+      meetings: ProjectMeeting[];
+      meetingTemplates?: ProjectMeetingTemplate[];
+    } = { meetings: nextMeetings };
+    if (nextTemplates !== undefined) {
+      updates.meetingTemplates = nextTemplates;
+    }
+    setProject((prev) => (prev ? { ...prev, ...updates } : null));
+    const updated = await updateProjectAsync(project.id, updates);
+    if (updated) {
+      setProject({ ...updated });
+    }
   };
 
   const handleDeleteProject = async () => {
@@ -3983,19 +4006,19 @@ export default function ProjectDetailPage() {
           </button>
 
           <button
-            onClick={() => setActiveTab("diary")}
+            onClick={() => setActiveTab("meetings")}
             className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === "diary"
+              activeTab === "meetings"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <span>Nhật ký</span>
-            {project.diary.length > 0 && (
+            <span>Họp dự án</span>
+            {(project.meetings?.length || 0) > 0 && (
               <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                activeTab === "diary" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
+                activeTab === "meetings" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
               }`}>
-                {project.diary.length}
+                {project.meetings?.length}
               </span>
             )}
           </button>
@@ -7169,121 +7192,13 @@ export default function ProjectDetailPage() {
           );
         })()}
 
-        {/* TAB 5: DIARY */}
-        {activeTab === "diary" && (
-          <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm p-6">
-            <div className="mb-4">
-              <h3 className="font-bold text-slate-800 text-base">Nhật ký hoạt động Dự án</h3>
-              <p className="text-xs text-slate-500">Nhật trình triển khai thực địa, báo cáo sự cố kỹ thuật và ý kiến từ PM.</p>
-            </div>
-
-            {/* Add diary entry input */}
-            <form onSubmit={handleDiarySubmit} className="bg-slate-50 p-4 rounded-xl border border-slate-200 mb-6 space-y-3">
-              <div className="flex items-center gap-3">
-                <span className="text-xs font-semibold text-slate-600 shrink-0">Tác giả:</span>
-                <div className="w-56 shrink-0">
-                  <StaffSearchSelect
-                    mode="single"
-                    size="sm"
-                    staffList={staffList}
-                    value={diaryForm.author}
-                    onChange={(val) => setDiaryForm(prev => ({ ...prev, author: val as string }))}
-                    placeholder="Chọn tác giả..."
-                    allowClear={false}
-                  />
-                </div>
-
-                <span className="text-xs font-semibold text-slate-600 ml-3">Chủ đề:</span>
-                <select
-                  value={diaryForm.category}
-                  onChange={(e) => setDiaryForm(prev => ({ ...prev, category: e.target.value as ProjectDiaryEntry["category"] }))}
-                  className="px-2 py-1.5 border border-slate-200 rounded-lg text-xs bg-white outline-none"
-                >
-                  <option value="Update">Tiến độ (Update)</option>
-                  <option value="Issue">Sự cố (Issue)</option>
-                  <option value="Resolve">Khắc phục (Resolve)</option>
-                  <option value="Comment">Góp ý (Comment)</option>
-                  <option value="Milestone">Cột mốc (Milestone)</option>
-                </select>
-              </div>
-
-              <div>
-                <textarea
-                  required
-                  placeholder="Ghi nội dung nhật ký triển khai hôm nay..."
-                  value={diaryForm.content}
-                  onChange={(e) => setDiaryForm(prev => ({ ...prev, content: e.target.value }))}
-                  rows={2}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-xs bg-white resize-none"
-                />
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
-                >
-                  <MessageSquare size={13} />
-                  <span>Đăng nhật ký</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Diary Log List */}
-            {project.diary.length === 0 ? (
-              <p className="text-slate-400 text-xs italic text-center py-6">Chưa có nhật ký nào được viết.</p>
-            ) : (
-              <div className="space-y-4">
-                {project.diary.map((entry) => (
-                  <div key={entry.id} className="border border-slate-100 hover:border-slate-200 p-4 rounded-xl bg-white shadow-sm flex items-start gap-3 transition">
-                    {/* Category icon */}
-                    <span className={`w-8 h-8 rounded-xl shrink-0 flex items-center justify-center ${
-                      entry.category === 'Issue' 
-                        ? 'bg-rose-50 text-rose-600 border border-rose-200/50' 
-                        : entry.category === 'Resolve'
-                        ? 'bg-emerald-50 text-emerald-600 border border-emerald-200/50'
-                        : entry.category === 'Milestone'
-                        ? 'bg-purple-50 text-purple-600 border border-purple-200/50'
-                        : 'bg-slate-50 text-slate-600 border border-slate-200/50'
-                    }`}>
-                      {entry.category === 'Issue' 
-                        ? <AlertCircle size={15} /> 
-                        : entry.category === 'Resolve'
-                        ? <CheckCircle2 size={15} />
-                        : entry.category === 'Milestone'
-                        ? <Flag size={15} />
-                        : <MessageCircle size={15} />}
-                    </span>
-
-                    {/* Content text */}
-                    <div className="flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-4 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-slate-800">{entry.author}</span>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
-                            entry.category === 'Issue' 
-                              ? 'bg-rose-50 text-rose-700 border-rose-200/30' 
-                              : entry.category === 'Resolve'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/30'
-                              : 'bg-slate-100 text-slate-700 border-slate-200'
-                          }`}>
-                            {entry.category}
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-slate-400">
-                          {new Date(entry.timestamp).toLocaleString('vi-VN')}
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
-                        {entry.content}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {/* TAB 5: HỌP DỰ ÁN (MOM) */}
+        {activeTab === "meetings" && (
+          <ProjectMeetingsTab
+            project={project}
+            staffList={staffList}
+            onSaveMeetings={handleSaveProjectMeetings}
+          />
         )}
 
       </div>

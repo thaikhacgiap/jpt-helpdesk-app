@@ -84,6 +84,54 @@ export interface ProjectRiskItem {
   status: "Đang theo dõi" | "Đã xử lý";
 }
 
+export interface ProjectMeetingAttendee {
+  id: string;
+  name: string;
+  unit?: string;
+  role?: string;
+}
+
+export interface ProjectMeetingActionItem {
+  id: string;
+  task: string;
+  owner: string;
+  collaborator?: string;
+  dueDate?: string;
+  status: "Chưa bắt đầu" | "Đang làm" | "Hoàn thành";
+  notes?: string;
+}
+
+export interface ProjectMeeting {
+  id: string;
+  code: string;
+  title: string;
+  dateTime: string;
+  endTime?: string;
+  location: string;
+  chair: string;
+  secretary: string;
+  attendees: ProjectMeetingAttendee[];
+  discussions: string[];
+  actionItems: ProjectMeetingActionItem[];
+  status: "draft" | "sent";
+  sentAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectMeetingTemplate {
+  id: string;
+  name: string;
+  titlePattern?: string;
+  location?: string;
+  chair?: string;
+  secretary?: string;
+  attendees: ProjectMeetingAttendee[];
+  discussions: string[];
+  actionItems: ProjectMeetingActionItem[];
+  isSystem?: boolean;
+}
+
 export interface ProjectSubPlan {
   id: string;
   name: string;
@@ -166,6 +214,8 @@ export interface Project {
   sow?: ProjectSowItem[];
   notes?: string[];
   risks?: ProjectRiskItem[];
+  meetings?: ProjectMeeting[];
+  meetingTemplates?: ProjectMeetingTemplate[];
 }
 
 const DEFAULT_PROJECTS: Project[] = [
@@ -1206,6 +1256,12 @@ export function fromDbProject(r: any): Project {
     risks: Array.isArray(r.risks)
       ? r.risks
       : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && Array.isArray(r.plan.risks) ? r.plan.risks : []),
+    meetings: Array.isArray(r.meetings)
+      ? r.meetings
+      : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && Array.isArray(r.plan.meetings) ? r.plan.meetings : []),
+    meetingTemplates: Array.isArray(r.meetingTemplates)
+      ? r.meetingTemplates
+      : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && Array.isArray(r.plan.meetingTemplates) ? r.plan.meetingTemplates : []),
   };
 }
 
@@ -1232,20 +1288,32 @@ export function toDbProject(p: Partial<Project>): any {
   if (p.description !== undefined) dbObj.description = p.description;
   if (p.progress !== undefined) dbObj.progress = typeof p.progress === 'number' ? p.progress : Number(p.progress) || 0;
 
-  if (p.plan !== undefined || p.subPlans !== undefined || p.mainPlanName !== undefined || p.stage !== undefined || p.risks !== undefined) {
+  if (
+    p.plan !== undefined ||
+    p.subPlans !== undefined ||
+    p.mainPlanName !== undefined ||
+    p.stage !== undefined ||
+    p.risks !== undefined ||
+    p.meetings !== undefined ||
+    p.meetingTemplates !== undefined
+  ) {
     const hasSubPlans = p.subPlans && p.subPlans.length > 0;
     const hasCustomMain = p.mainPlanName && p.mainPlanName !== "M-Plan";
     const hasStage = p.stage !== undefined;
     const hasRisks = Array.isArray(p.risks) && p.risks.length > 0;
+    const hasMeetings = Array.isArray(p.meetings) && p.meetings.length > 0;
+    const hasMeetingTemplates = Array.isArray(p.meetingTemplates) && p.meetingTemplates.length > 0;
     const tasks = Array.isArray(p.plan) ? p.plan : (p.plan && (p.plan as any).tasks ? (p.plan as any).tasks : []);
-    if (hasSubPlans || hasCustomMain || hasStage || hasRisks) {
+    if (hasSubPlans || hasCustomMain || hasStage || hasRisks || hasMeetings || hasMeetingTemplates) {
       dbObj.plan = {
         isMultiPlan: true,
         mainPlanName: p.mainPlanName || "M-Plan",
         tasks,
         subPlans: p.subPlans || [],
         stage: p.stage,
-        risks: p.risks || []
+        risks: p.risks || [],
+        meetings: p.meetings || [],
+        meetingTemplates: p.meetingTemplates || [],
       };
     } else {
       dbObj.plan = tasks;
