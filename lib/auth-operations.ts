@@ -903,8 +903,8 @@ export async function syncCurrentUserFromNhanSu(
         .eq("id", userData.id);
     }
 
-    const current = getCurrentUser();
     const avatarUrl = await fetchUserAvatar(cleanEmail);
+    const current = getCurrentUser();
     if (current && isClient() && current.email.toLowerCase().trim() === cleanEmail) {
       const updatedSession: UserSession = {
         ...current,
@@ -1107,6 +1107,7 @@ export async function updateCurrentUserAvatar(
 
     invalidateCache("user_avatar");
     invalidateCache("auth_users");
+    invalidateCache("sidebar:nhan_su_sync");
 
     const current = getCurrentUser();
     if (current && isClient() && current.email.toLowerCase().trim() === cleanEmail) {

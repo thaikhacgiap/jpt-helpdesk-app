@@ -48,14 +48,15 @@ export default function Sidebar() {
       withCache(
         `sidebar:nhan_su_sync:${current.email.toLowerCase().trim()}`,
         async () => {
-          const synced = await syncCurrentUserFromNhanSu(current.email);
-          return synced.updatedUser || null;
+          await syncCurrentUserFromNhanSu(current.email);
+          return true;
         },
         300
       )
-        .then((updatedUser) => {
-          if (updatedUser) {
-            setUser(updatedUser);
+        .then(() => {
+          const latest = getCurrentUser();
+          if (latest) {
+            setUser(latest);
           }
         })
         .catch(() => {});
