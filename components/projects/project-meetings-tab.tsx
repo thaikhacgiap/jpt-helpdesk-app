@@ -1,18 +1,19 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Project,
   ProjectMeeting,
   ProjectMeetingAttendee,
   ProjectMeetingActionItem,
+  ProjectMeetingTemplate,
 } from "@/lib/project-operations";
 import { NhanSu } from "@/lib/nhan-su-operations";
 import { getCurrentUser } from "@/lib/auth-operations";
 import {
   Plus,
   Search,
-  Save,
+  BookmarkPlus,
   FileDown,
   Send,
   Trash2,
@@ -25,12 +26,17 @@ import {
   Printer,
   Clock,
   CheckCircle2,
+  ChevronUp,
+  ChevronDown,
 } from "lucide-react";
 
 interface ProjectMeetingsTabProps {
   project: Project;
   staffList: NhanSu[];
-  onSaveMeetings: (meetings: ProjectMeeting[]) => Promise<void>;
+  onSaveMeetings: (
+    meetings: ProjectMeeting[],
+    templates?: ProjectMeetingTemplate[]
+  ) => Promise<void>;
 }
 
 const ACTION_STATUS_OPTIONS: ProjectMeetingActionItem["status"][] = [
@@ -306,6 +312,9 @@ export default function ProjectMeetingsTab({
   onSaveMeetings,
 }: ProjectMeetingsTabProps) {
   const [meetings, setMeetings] = useState<ProjectMeeting[]>(() => project.meetings || []);
+  const [customTemplates, setCustomTemplates] = useState<ProjectMeetingTemplate[]>(
+    () => project.meetingTemplates || []
+  );
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(
     () => (project.meetings && project.meetings.length > 0 ? project.meetings[0].id : null)
   );
@@ -316,6 +325,7 @@ export default function ProjectMeetingsTab({
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [isMetaCollapsed, setIsMetaCollapsed] = useState(false);
 
   // Attendee inline add / edit
   const [isAddingAttendee, setIsAddingAttendee] = useState(false);
@@ -327,14 +337,35 @@ export default function ProjectMeetingsTab({
   });
 
   // Modals
+  const [isSaveTemplateModalOpen, setIsSaveTemplateModalOpen] = useState(false);
+  const [templateNameInput, setTemplateNameInput] = useState("");
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [isSendModalOpen, setIsSendModalOpen] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftRef = useRef<ProjectMeeting | null>(draft);
+  const meetingsRef = useRef<ProjectMeeting[]>(meetings);
+  const templatesRef = useRef<ProjectMeetingTemplate[]>(customTemplates);
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
+    meetingsRef.current = meetings;
+  }, [meetings]);
+
+  useEffect(() => {
+    templatesRef.current = customTemplates;
+  }, [customTemplates]);
+
   // Sync from project prop when project switches or external update arrives (only if not dirty)
   useEffect(() => {
     const incoming = project.meetings || [];
+    const incomingTpls = project.meetingTemplates || [];
     setMeetings(incoming);
+    setCustomTemplates(incomingTpls);
 
     if (!isDirty) {
       if (selectedMeetingId) {
@@ -353,12 +384,62 @@ export default function ProjectMeetingsTab({
         setDraft({ ...incoming[0] });
       }
     }
-  }, [project.id, project.meetings]);
+  }, [project.id, project.meetings, project.meetingTemplates]);
 
   const showToast = (msg: string) => {
     setSaveToast(msg);
-    setTimeout(() => setSaveToast(null), 2600);
+    setTimeout(() => setSaveToast(null), 2400);
   };
+
+  const persistMeetings = async (
+    nextMeetings: ProjectMeeting[],
+    nextTemplates?: ProjectMeetingTemplate[],
+    toastMsg?: string
+  ) => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setIsSaving(true);
+    try {
+      setMeetings(nextMeetings);
+      if (nextTemplates !== undefined) {
+        setCustomTemplates(nextTemplates);
+      }
+      await onSaveMeetings(nextMeetings, nextTemplates ?? templatesRef.current);
+      setIsDirty(false);
+      if (toastMsg) showToast(toastMsg);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Debounced auto-save whenever draft changes
+  useEffect(() => {
+    if (!isDirty || !draft) return;
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      const current = draftRef.current;
+      if (!current) return;
+      const updatedMeeting: ProjectMeeting = {
+        ...current,
+        endTime: extractEndTimeFromDateTime(current.dateTime, current.endTime),
+        updatedAt: new Date().toISOString(),
+      };
+      const curList = meetingsRef.current;
+      const exists = curList.some((m) => m.id === updatedMeeting.id);
+      const nextMeetings = exists
+        ? curList.map((m) => (m.id === updatedMeeting.id ? updatedMeeting : m))
+        : [updatedMeeting, ...curList];
+      persistMeetings(nextMeetings);
+    }, 900);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [isDirty, draft]);
 
   const filteredMeetings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -381,18 +462,6 @@ export default function ProjectMeetingsTab({
     setIsDirty(true);
   };
 
-  const persistMeetings = async (nextMeetings: ProjectMeeting[], toastMsg?: string) => {
-    setIsSaving(true);
-    try {
-      setMeetings(nextMeetings);
-      await onSaveMeetings(nextMeetings);
-      setIsDirty(false);
-      if (toastMsg) showToast(toastMsg);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
   const handleSelectMeeting = async (meeting: ProjectMeeting) => {
     if (draft && isDirty) {
       const updated = meetings.map((m) =>
@@ -407,37 +476,49 @@ export default function ProjectMeetingsTab({
     setEditingAttendeeId(null);
   };
 
-  const handleCreateMeeting = async () => {
+  const handleCreateMeeting = async (template?: ProjectMeetingTemplate) => {
     const currentUser = getCurrentUser();
     const { dateTime, endTime } = formatNowDateTime();
     const nowIso = new Date().toISOString();
 
-    const defaultChair = project.manager || currentUser?.name || "";
-    const defaultSecretary = currentUser?.name || "";
+    const defaultChair = template?.chair || project.manager || currentUser?.name || "";
+    const defaultSecretary = template?.secretary || currentUser?.name || "";
 
-    const baseAttendees: ProjectMeetingAttendee[] = defaultChair
-      ? [
-          {
-            id: `att-${Date.now()}-0`,
-            name: defaultChair,
-            unit: "JProTech",
-            role: "Quản lý dự án (PM)",
-          },
-        ]
-      : [];
+    const baseAttendees: ProjectMeetingAttendee[] =
+      template && template.attendees.length > 0
+        ? template.attendees.map((a, idx) => ({ ...a, id: `att-${Date.now()}-${idx}` }))
+        : defaultChair
+          ? [
+              {
+                id: `att-${Date.now()}-0`,
+                name: defaultChair,
+                unit: "JProTech",
+                role: "Quản lý dự án (PM)",
+              },
+            ]
+          : [];
 
     const newMeeting: ProjectMeeting = {
       id: `mom-${Date.now()}`,
       code: generateMeetingCode(project.code, meetings),
-      title: `Họp dự án – ${project.code || project.name}`,
+      title: template
+        ? template.titlePattern || template.name
+        : `Họp dự án – ${project.code || project.name}`,
       dateTime,
       endTime,
-      location: "Phòng họp A / Online",
+      location: template?.location || "Phòng họp A / Online",
       chair: defaultChair,
       secretary: defaultSecretary,
       attendees: baseAttendees,
-      discussions: [""],
-      actionItems: [],
+      discussions:
+        template && template.discussions.length > 0 ? [...template.discussions] : [""],
+      actionItems:
+        template && template.actionItems.length > 0
+          ? template.actionItems.map((it, idx) => ({
+              ...it,
+              id: `act-${Date.now()}-${idx}`,
+            }))
+          : [],
       status: "draft",
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -453,7 +534,11 @@ export default function ProjectMeetingsTab({
     setDraft(newMeeting);
     setIsAddingAttendee(false);
     setEditingAttendeeId(null);
-    await persistMeetings(nextMeetings, "Đã tạo biên bản cuộc họp mới");
+    await persistMeetings(
+      nextMeetings,
+      undefined,
+      template ? `Đã tạo cuộc họp từ mẫu "${template.name}"` : "Đã tạo biên bản cuộc họp mới"
+    );
   };
 
   const handleDeleteMeeting = async (meetingId: string, e: React.MouseEvent) => {
@@ -473,22 +558,60 @@ export default function ProjectMeetingsTab({
       }
       setIsDirty(false);
     }
-    await persistMeetings(nextMeetings, "Đã xóa biên bản cuộc họp");
+    await persistMeetings(nextMeetings, undefined, "Đã xóa biên bản cuộc họp");
   };
 
-  const handleSaveDraft = async () => {
+  const handleOpenSaveTemplateModal = async () => {
     if (!draft) return;
-    const updatedMeeting: ProjectMeeting = {
-      ...draft,
-      endTime: extractEndTimeFromDateTime(draft.dateTime, draft.endTime),
-      updatedAt: new Date().toISOString(),
+    // Flush any pending edits first
+    if (isDirty) {
+      const updatedMeeting: ProjectMeeting = {
+        ...draft,
+        endTime: extractEndTimeFromDateTime(draft.dateTime, draft.endTime),
+        updatedAt: new Date().toISOString(),
+      };
+      const exists = meetings.some((m) => m.id === updatedMeeting.id);
+      const nextMeetings = exists
+        ? meetings.map((m) => (m.id === updatedMeeting.id ? updatedMeeting : m))
+        : [updatedMeeting, ...meetings];
+      setDraft(updatedMeeting);
+      await persistMeetings(nextMeetings);
+    }
+    setTemplateNameInput(draft.title || "Mẫu biên bản họp");
+    setIsSaveTemplateModalOpen(true);
+  };
+
+  const handleConfirmSaveTemplate = async () => {
+    const name = templateNameInput.trim();
+    if (!name || !draft) return;
+
+    const newTemplate: ProjectMeetingTemplate = {
+      id: `tpl-custom-${Date.now()}`,
+      name,
+      titlePattern: name,
+      location: draft.location,
+      chair: draft.chair,
+      secretary: draft.secretary,
+      attendees: draft.attendees.map((a) => ({ ...a })),
+      discussions: draft.discussions.filter((d) => d.trim() !== ""),
+      actionItems: draft.actionItems.map((it) => ({
+        ...it,
+        status: "Chưa bắt đầu",
+      })),
     };
-    const exists = meetings.some((m) => m.id === updatedMeeting.id);
-    const nextMeetings = exists
-      ? meetings.map((m) => (m.id === updatedMeeting.id ? updatedMeeting : m))
-      : [updatedMeeting, ...meetings];
-    setDraft(updatedMeeting);
-    await persistMeetings(nextMeetings, "Đã lưu nháp biên bản họp");
+
+    const nextTemplates = [...customTemplates, newTemplate];
+    setIsSaveTemplateModalOpen(false);
+    await persistMeetings(meetings, nextTemplates, `Đã lưu mẫu "${name}"`);
+  };
+
+  const handleDeleteTemplate = async (templateId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const target = customTemplates.find((t) => t.id === templateId);
+    if (!target) return;
+    if (!window.confirm(`Xóa mẫu cuộc họp "${target.name}"?`)) return;
+    const nextTemplates = customTemplates.filter((t) => t.id !== templateId);
+    await persistMeetings(meetings, nextTemplates, `Đã xóa mẫu "${target.name}"`);
   };
 
   const handleSendMinutes = async () => {
@@ -506,7 +629,7 @@ export default function ProjectMeetingsTab({
       ? meetings.map((m) => (m.id === updatedMeeting.id ? updatedMeeting : m))
       : [updatedMeeting, ...meetings];
     setDraft(updatedMeeting);
-    await persistMeetings(nextMeetings, "Đã xác nhận & lưu trạng thái gửi biên bản");
+    await persistMeetings(nextMeetings, undefined, "Đã lưu & đánh dấu gửi biên bản");
     setCopiedSummary(false);
     setIsSendModalOpen(true);
   };
@@ -707,7 +830,7 @@ export default function ProjectMeetingsTab({
   }, [draft, staffList]);
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 items-stretch min-h-[680px] text-sm font-normal text-slate-800">
+    <div className="flex flex-col lg:flex-row gap-3 items-stretch min-h-[calc(100vh-175px)] text-sm font-normal text-slate-800">
       {/* Shared datalist for quick staff autocomplete */}
       <datalist id="mom-staff-datalist">
         {staffList.map((s) => (
@@ -717,10 +840,10 @@ export default function ProjectMeetingsTab({
         ))}
       </datalist>
 
-      {/* LEFT SIDEBAR: DANH SÁCH CUỘC HỌP */}
+      {/* LEFT SIDEBAR: DANH SÁCH CUỘC HỌP (+ MẪU ĐÃ LƯU NẾU CÓ) */}
       <nav
         aria-label="Danh sách cuộc họp"
-        className="w-full lg:w-[276px] shrink-0 bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex flex-col gap-2.5"
+        className="w-full lg:w-[238px] shrink-0 bg-white border border-slate-200/80 rounded-2xl p-3 shadow-xs flex flex-col gap-2"
       >
         <div className="flex items-center justify-between px-1">
           <h2 className="text-sm font-semibold text-slate-800">Cuộc họp</h2>
@@ -731,17 +854,17 @@ export default function ProjectMeetingsTab({
 
         <button
           type="button"
-          onClick={handleCreateMeeting}
-          className="w-full h-10 px-3 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+          onClick={() => handleCreateMeeting()}
+          className="w-full h-9 px-3 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
         >
-          <Plus size={15} />
+          <Plus size={14} />
           <span>Tạo cuộc họp</span>
         </button>
 
         <div className="relative">
           <Search
-            size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+            size={13}
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
           />
           <input
             type="text"
@@ -749,16 +872,16 @@ export default function ProjectMeetingsTab({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm cuộc họp…"
-            className="w-full h-9 pl-9 pr-3 border border-slate-200 rounded-xl text-sm font-normal bg-white text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            className="w-full h-8 pl-8 pr-2.5 border border-slate-200 rounded-xl text-sm font-normal bg-white text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
           />
         </div>
 
         {/* Meetings List */}
-        <div className="flex-1 flex flex-col gap-1 overflow-y-auto pr-0.5 max-h-[580px]">
+        <div className="flex-1 flex flex-col gap-1 overflow-y-auto pr-0.5 max-h-[520px]">
           {filteredMeetings.length === 0 ? (
-            <div className="py-8 px-3 text-center text-sm text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+            <div className="py-6 px-2.5 text-center text-sm text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
               {searchQuery
-                ? "Không tìm thấy cuộc họp phù hợp."
+                ? "Không tìm thấy cuộc họp."
                 : "Chưa có biên bản họp nào."}
             </div>
           ) : (
@@ -768,18 +891,18 @@ export default function ProjectMeetingsTab({
                 <div
                   key={m.id}
                   onClick={() => handleSelectMeeting(m)}
-                  className={`group relative px-3 py-2.5 rounded-xl cursor-pointer transition ${
+                  className={`group relative px-2.5 py-2 rounded-xl cursor-pointer transition ${
                     isActive
                       ? "bg-[#e3ebff] text-[#1b2230]"
                       : "hover:bg-slate-50 text-slate-700"
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium truncate leading-snug">
                         {m.title || "(Chưa đặt chủ đề)"}
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1">
+                      <div className="flex items-center gap-1.5 mt-0.5">
                         <span
                           className={`text-xs font-normal truncate ${
                             isActive ? "text-[#414a5a]" : "text-slate-500"
@@ -788,7 +911,7 @@ export default function ProjectMeetingsTab({
                           {formatSidebarDateTime(m.dateTime)}
                         </span>
                         {m.status === "sent" && (
-                          <span className="text-xs font-medium px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-700 shrink-0">
+                          <span className="text-[11px] font-medium px-1.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">
                             Đã gửi
                           </span>
                         )}
@@ -808,10 +931,43 @@ export default function ProjectMeetingsTab({
             })
           )}
         </div>
+
+        {/* User-saved templates (only shown after user saves a template via "Lưu mẫu") */}
+        {customTemplates.length > 0 && (
+          <div className="pt-2.5 mt-1 border-t border-slate-200/80 flex flex-col gap-1">
+            <h2 className="text-xs font-semibold text-slate-500 uppercase tracking-wide px-1">
+              Mẫu đã lưu ({customTemplates.length})
+            </h2>
+            <div className="flex flex-col gap-0.5 max-h-[160px] overflow-y-auto">
+              {customTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  onClick={() => handleCreateMeeting(tpl)}
+                  className="group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl hover:bg-slate-50 cursor-pointer transition"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-slate-800 truncate">{tpl.name}</div>
+                    <div className="text-xs text-slate-500 group-hover:text-[#1f4fd1] transition">
+                      Dùng mẫu này →
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteTemplate(tpl.id, e)}
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 transition cursor-pointer shrink-0"
+                    title="Xóa mẫu"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* RIGHT MAIN EDITOR AREA */}
-      <div className="flex-1 min-w-0 flex flex-col gap-3">
+      <div className="flex-1 min-w-0 flex flex-col gap-2">
         {!draft ? (
           <div className="flex-1 bg-white border border-slate-200/80 rounded-2xl p-8 shadow-xs flex flex-col items-center justify-center text-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-[#1f4fd1]">
@@ -827,7 +983,7 @@ export default function ProjectMeetingsTab({
             </div>
             <button
               type="button"
-              onClick={handleCreateMeeting}
+              onClick={() => handleCreateMeeting()}
               className="h-10 px-4 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center gap-1.5 transition cursor-pointer shadow-xs"
             >
               <Plus size={15} />
@@ -836,54 +992,61 @@ export default function ProjectMeetingsTab({
           </div>
         ) : (
           <>
-            {/* HEADER BAR */}
-            <header className="bg-white border border-slate-200/80 rounded-2xl px-5 py-3.5 shadow-xs flex flex-wrap gap-3 items-center justify-between">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-500 font-normal flex-wrap">
-                  <span className="truncate max-w-[340px]">
-                    Dự án {project.name} / Biên bản họp
+            {/* COMPACT HEADER BAR */}
+            <header className="bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs flex flex-wrap gap-2 items-center justify-between">
+              <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                <h1 className="text-[17px] font-semibold tracking-tight leading-tight text-slate-900">
+                  Biên bản họp (MOM)
+                </h1>
+                <input
+                  type="text"
+                  value={draft.code}
+                  onChange={(e) => updateDraft((p) => ({ ...p, code: e.target.value }))}
+                  title="Số biên bản"
+                  className="w-44 h-7 px-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-700 bg-slate-50/70 focus:bg-white outline-none focus:border-blue-500"
+                />
+                {draft.status === "sent" ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium text-xs">
+                    <CheckCircle2 size={11} />
+                    Đã gửi
                   </span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-mono text-xs text-slate-600">{draft.code}</span>
-                  {draft.status === "sent" ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium text-xs">
-                      <CheckCircle2 size={11} />
-                      Đã gửi biên bản
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium text-xs">
-                      <Clock size={11} />
-                      {isDirty ? "Chưa lưu" : "Bản nháp"}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-3 mt-0.5">
-                  <h1 className="text-[18px] font-semibold tracking-tight leading-tight text-slate-900">
-                    Biên bản họp (MOM)
-                  </h1>
-                  {saveToast && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full animate-in fade-in duration-150">
-                      <Check size={12} />
-                      {saveToast}
-                    </span>
-                  )}
-                </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium text-xs">
+                    <Clock size={11} />
+                    {isSaving ? "Đang lưu..." : isDirty ? "Đang sửa..." : "Đã lưu"}
+                  </span>
+                )}
+                {saveToast && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full animate-in fade-in duration-150">
+                    <Check size={12} />
+                    {saveToast}
+                  </span>
+                )}
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={handleSaveDraft}
-                  disabled={isSaving}
-                  className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  onClick={() => setIsMetaCollapsed((prev) => !prev)}
+                  className="h-8 px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
+                  title={isMetaCollapsed ? "Hiện thông tin cuộc họp & thảo luận" : "Thu gọn phần trên để xem nhiều Action items hơn"}
                 >
-                  <Save size={14} />
-                  <span>{isSaving ? "Đang lưu..." : "Lưu nháp"}</span>
+                  {isMetaCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                  <span>{isMetaCollapsed ? "Mở rộng TT" : "Thu gọn TT"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenSaveTemplateModal}
+                  disabled={isSaving}
+                  className="h-8 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <BookmarkPlus size={14} />
+                  <span>Lưu mẫu</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsPreviewModalOpen(true)}
-                  className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center gap-1.5 transition cursor-pointer"
+                  className="h-8 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center gap-1.5 transition cursor-pointer"
                   title="Xem trước biên bản chuẩn JProTech & Xuất PDF"
                 >
                   <FileDown size={14} />
@@ -893,292 +1056,312 @@ export default function ProjectMeetingsTab({
                   type="button"
                   onClick={handleSendMinutes}
                   disabled={isSaving}
-                  className="h-9 px-4 rounded-xl border border-[#1f4fd1] bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-xl border border-[#1f4fd1] bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center gap-1.5 transition cursor-pointer shadow-xs disabled:opacity-50"
                 >
-                  <Send size={14} />
+                  <Send size={13} />
                   <span>Gửi biên bản</span>
                 </button>
               </div>
             </header>
 
-            {/* SECTION 1: THÔNG TIN CUỘC HỌP */}
-            <section className="bg-white border border-slate-200/80 rounded-2xl px-5 py-4 shadow-xs space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h2 className="text-sm font-semibold text-slate-800">Thông tin cuộc họp</h2>
-                <div className="flex items-center gap-2 text-xs">
-                  <label className="text-xs font-medium text-slate-500">Số biên bản:</label>
-                  <input
-                    type="text"
-                    value={draft.code}
-                    onChange={(e) => updateDraft((p) => ({ ...p, code: e.target.value }))}
-                    className="w-48 h-8 px-2.5 border border-slate-200 rounded-lg text-xs font-mono text-slate-700 bg-slate-50/70 focus:bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
-              </div>
+            {/* COLLAPSIBLE TOP METADATA BLOCKS */}
+            {!isMetaCollapsed && (
+              <>
+                {/* SECTION 1: THÔNG TIN CUỘC HỌP (COMPACT 1-CARD GRID) */}
+                <section className="bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2">
+                    <div className="sm:col-span-2 xl:col-span-4 flex flex-col gap-0.5">
+                      <label className="text-xs font-medium text-slate-500">Chủ đề</label>
+                      <input
+                        type="text"
+                        value={draft.title}
+                        onChange={(e) => updateDraft((p) => ({ ...p, title: e.target.value }))}
+                        placeholder="VD: Họp định kỳ cập nhật tiến độ"
+                        className="h-8 w-full border border-slate-200 rounded-lg px-2.5 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="sm:col-span-2 lg:col-span-4 flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500">Chủ đề</label>
-                  <input
-                    type="text"
-                    value={draft.title}
-                    onChange={(e) => updateDraft((p) => ({ ...p, title: e.target.value }))}
-                    placeholder="VD: Sprint Review – Sprint 12"
-                    className="h-9 w-full border border-slate-200 rounded-xl px-3 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
+                    <div className="xl:col-span-2 flex flex-col gap-0.5">
+                      <label className="text-xs font-medium text-slate-500">Ngày, giờ</label>
+                      <input
+                        type="text"
+                        value={draft.dateTime}
+                        onChange={(e) => updateDraft((p) => ({ ...p, dateTime: e.target.value }))}
+                        placeholder="17/12/2026, 09:00 – 10:00"
+                        className="h-8 w-full border border-slate-200 rounded-lg px-2.5 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
 
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500">Ngày, giờ</label>
-                  <input
-                    type="text"
-                    value={draft.dateTime}
-                    onChange={(e) => updateDraft((p) => ({ ...p, dateTime: e.target.value }))}
-                    placeholder="VD: 17/12/2026, 09:00 – 10:00"
-                    className="h-9 w-full border border-slate-200 rounded-xl px-3 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
+                    <div className="xl:col-span-2 flex flex-col gap-0.5">
+                      <label className="text-xs font-medium text-slate-500">Địa điểm / Link</label>
+                      <input
+                        type="text"
+                        value={draft.location}
+                        onChange={(e) => updateDraft((p) => ({ ...p, location: e.target.value }))}
+                        placeholder="Phòng họp A / Online"
+                        className="h-8 w-full border border-slate-200 rounded-lg px-2.5 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
 
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500">Địa điểm / Link</label>
-                  <input
-                    type="text"
-                    value={draft.location}
-                    onChange={(e) => updateDraft((p) => ({ ...p, location: e.target.value }))}
-                    placeholder="VD: Phòng họp A hoặc link họp"
-                    className="h-9 w-full border border-slate-200 rounded-xl px-3 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
+                    <div className="xl:col-span-2 flex flex-col gap-0.5">
+                      <label className="text-xs font-medium text-slate-500">Chủ trì</label>
+                      <input
+                        type="text"
+                        list="mom-staff-datalist"
+                        value={draft.chair}
+                        onChange={(e) => updateDraft((p) => ({ ...p, chair: e.target.value }))}
+                        placeholder="Tên chủ trì"
+                        className="h-8 w-full border border-slate-200 rounded-lg px-2.5 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
 
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500">Chủ trì</label>
-                  <input
-                    type="text"
-                    list="mom-staff-datalist"
-                    value={draft.chair}
-                    onChange={(e) => updateDraft((p) => ({ ...p, chair: e.target.value }))}
-                    placeholder="Chọn hoặc nhập tên chủ trì"
-                    className="h-9 w-full border border-slate-200 rounded-xl px-3 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
+                    <div className="xl:col-span-2 flex flex-col gap-0.5">
+                      <label className="text-xs font-medium text-slate-500">Thư ký</label>
+                      <input
+                        type="text"
+                        list="mom-staff-datalist"
+                        value={draft.secretary}
+                        onChange={(e) => updateDraft((p) => ({ ...p, secretary: e.target.value }))}
+                        placeholder="Tên thư ký"
+                        className="h-8 w-full border border-slate-200 rounded-lg px-2.5 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+                </section>
 
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500">Thư ký</label>
-                  <input
-                    type="text"
-                    list="mom-staff-datalist"
-                    value={draft.secretary}
-                    onChange={(e) => updateDraft((p) => ({ ...p, secretary: e.target.value }))}
-                    placeholder="Chọn hoặc nhập tên thư ký"
-                    className="h-9 w-full border border-slate-200 rounded-xl px-3 text-sm font-normal text-slate-800 bg-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  />
-                </div>
-              </div>
-            </section>
+                {/* SECTION 2 & 3 SIDE-BY-SIDE: THÀNH PHẦN THAM DỰ + NỘI DUNG THẢO LUẬN */}
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-2">
+                  {/* THÀNH PHẦN THAM DỰ */}
+                  <section className="xl:col-span-5 bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-800">
+                        Thành phần tham dự
+                        <span className="ml-1.5 text-xs font-normal text-slate-400">
+                          ({draft.attendees.length})
+                        </span>
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAttendeeId(null);
+                          setAttendeeForm({ name: "", unit: "JProTech", role: "" });
+                          setIsAddingAttendee((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-1 border border-slate-200 hover:border-[#1f4fd1] hover:text-[#1f4fd1] rounded-lg px-2 py-0.5 text-xs font-medium text-slate-600 transition cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>Thêm</span>
+                      </button>
+                    </div>
 
-            {/* SECTION 2: THÀNH PHẦN THAM DỰ */}
-            <section className="bg-white border border-slate-200/80 rounded-2xl px-5 py-4 shadow-xs space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5 max-h-[84px] overflow-y-auto">
+                      {draft.attendees.length === 0 ? (
+                        <span className="text-xs text-slate-400">Chưa có thành phần tham dự</span>
+                      ) : (
+                        draft.attendees.map((att) => (
+                          <span
+                            key={att.id}
+                            onClick={() => handleEditAttendee(att)}
+                            title={`Đơn vị: ${att.unit || "—"} • Vai trò: ${att.role || "—"} (Bấm để sửa)`}
+                            className={`inline-flex items-center gap-1 border rounded-full px-2.5 py-0.5 text-xs cursor-pointer transition ${
+                              editingAttendeeId === att.id
+                                ? "border-[#1f4fd1] bg-blue-50 text-[#1f4fd1] font-medium"
+                                : "border-slate-300 bg-white hover:border-blue-400 hover:bg-slate-50 text-slate-800 font-normal"
+                            }`}
+                          >
+                            <span>
+                              {att.name}
+                              {att.role ? ` (${att.role})` : ""}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => handleRemoveAttendee(att.id, e)}
+                              className="text-slate-400 hover:text-red-500 transition cursor-pointer"
+                              title="Xóa người tham dự"
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))
+                      )}
+                    </div>
+
+                    {isAddingAttendee && (
+                      <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end animate-in fade-in duration-150">
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                            Họ tên *
+                          </label>
+                          <input
+                            type="text"
+                            list="mom-staff-datalist"
+                            value={attendeeForm.name}
+                            onChange={(e) => handlePickStaffForAttendee(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleCommitAttendee();
+                              }
+                            }}
+                            placeholder="Chọn / nhập tên"
+                            className="w-full h-8 px-2 border border-slate-200 rounded-lg text-xs bg-white outline-none focus:border-blue-500"
+                            autoFocus
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                            Đơn vị
+                          </label>
+                          <input
+                            type="text"
+                            value={attendeeForm.unit}
+                            onChange={(e) =>
+                              setAttendeeForm((p) => ({ ...p, unit: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleCommitAttendee();
+                              }
+                            }}
+                            placeholder="Đơn vị"
+                            className="w-full h-8 px-2 border border-slate-200 rounded-lg text-xs bg-white outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                            Vai trò
+                          </label>
+                          <input
+                            type="text"
+                            value={attendeeForm.role}
+                            onChange={(e) =>
+                              setAttendeeForm((p) => ({ ...p, role: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleCommitAttendee();
+                              }
+                            }}
+                            placeholder="Vai trò"
+                            className="w-full h-8 px-2 border border-slate-200 rounded-lg text-xs bg-white outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleCommitAttendee}
+                            className="flex-1 h-8 px-2 rounded-lg bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-xs font-medium transition cursor-pointer"
+                          >
+                            {editingAttendeeId ? "Lưu" : "Thêm"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsAddingAttendee(false);
+                              setEditingAttendeeId(null);
+                            }}
+                            className="h-8 w-7 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 flex items-center justify-center transition cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* NỘI DUNG THẢO LUẬN */}
+                  <section className="xl:col-span-7 bg-white border border-slate-200/80 rounded-2xl px-4 py-2.5 shadow-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-800">Nội dung thảo luận</h2>
+                      <button
+                        type="button"
+                        onClick={handleAddDiscussion}
+                        className="inline-flex items-center gap-1 border border-slate-200 hover:border-[#1f4fd1] hover:text-[#1f4fd1] rounded-lg px-2 py-0.5 text-xs font-medium text-slate-600 transition cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>Thêm nội dung</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1 max-h-[100px] overflow-y-auto pr-0.5">
+                      {draft.discussions.map((line, idx) => (
+                        <div key={idx} className="group flex items-center gap-1.5">
+                          <span className="text-xs font-medium text-slate-500 w-5 text-right shrink-0 select-none">
+                            {idx + 1}.
+                          </span>
+                          <input
+                            type="text"
+                            value={line}
+                            onChange={(e) => handleDiscussionChange(idx, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleAddDiscussion();
+                              }
+                            }}
+                            placeholder="Nhập nội dung thảo luận (nhấn Enter để thêm dòng)..."
+                            className="flex-1 h-7 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-slate-50/40 outline-none transition"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDiscussion(idx)}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition cursor-pointer shrink-0"
+                            title="Xóa dòng nội dung"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              </>
+            )}
+
+            {/* SECTION 4: ACTION ITEMS (PRIMARY EXPANDED AREA) */}
+            <section className="flex-1 bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-xs flex flex-col gap-2.5 min-h-[380px]">
               <div className="flex items-center justify-between flex-wrap gap-2">
-                <h2 className="text-sm font-semibold text-slate-800">Thành phần tham dự</h2>
-                <span className="text-xs text-slate-400 font-normal">
-                  Bấm vào từng thẻ để sửa Họ tên, Đơn vị, Vai trò (dùng cho bảng biên bản PDF)
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {draft.attendees.map((att) => (
-                  <span
-                    key={att.id}
-                    onClick={() => handleEditAttendee(att)}
-                    title={`Đơn vị: ${att.unit || "—"} • Vai trò: ${att.role || "—"} (Bấm để sửa)`}
-                    className={`inline-flex items-center gap-1.5 border rounded-full px-3 py-1 text-sm cursor-pointer transition ${
-                      editingAttendeeId === att.id
-                        ? "border-[#1f4fd1] bg-blue-50 text-[#1f4fd1] font-medium"
-                        : "border-slate-300 bg-white hover:border-blue-400 hover:bg-slate-50 text-slate-800 font-normal"
-                    }`}
-                  >
-                    <span>
-                      {att.name}
-                      {att.role ? ` (${att.role})` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => handleRemoveAttendee(att.id, e)}
-                      className="text-slate-400 hover:text-red-500 transition cursor-pointer ml-0.5"
-                      title="Xóa người tham dự"
-                    >
-                      <X size={13} />
-                    </button>
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-sm font-semibold text-slate-800">Action items</h2>
+                  <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                    {draft.actionItems.length} công việc
                   </span>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingAttendeeId(null);
-                    setAttendeeForm({ name: "", unit: "JProTech", role: "" });
-                    setIsAddingAttendee((prev) => !prev);
-                  }}
-                  className="inline-flex items-center gap-1 border border-dashed border-slate-300 hover:border-[#1f4fd1] hover:text-[#1f4fd1] rounded-full px-3 py-1 text-sm font-normal text-slate-600 transition cursor-pointer"
-                >
-                  <Plus size={13} />
-                  <span>Thêm</span>
-                </button>
-              </div>
-
-              {isAddingAttendee && (
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-2 items-end animate-in fade-in duration-150">
-                  <div className="sm:col-span-4">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">
-                      Họ tên *
-                    </label>
-                    <input
-                      type="text"
-                      list="mom-staff-datalist"
-                      value={attendeeForm.name}
-                      onChange={(e) => handlePickStaffForAttendee(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleCommitAttendee();
-                        }
-                      }}
-                      placeholder="Chọn nhân sự hoặc nhập tên..."
-                      className="w-full h-9 px-3 border border-slate-200 rounded-lg text-sm font-normal bg-white outline-none focus:border-blue-500"
-                      autoFocus
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">
-                      Đơn vị
-                    </label>
-                    <input
-                      type="text"
-                      value={attendeeForm.unit}
-                      onChange={(e) =>
-                        setAttendeeForm((p) => ({ ...p, unit: e.target.value }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleCommitAttendee();
-                        }
-                      }}
-                      placeholder={`VD: JProTech, ${project.customer || "Khách hàng"}`}
-                      className="w-full h-9 px-3 border border-slate-200 rounded-lg text-sm font-normal bg-white outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">
-                      Vai trò
-                    </label>
-                    <input
-                      type="text"
-                      value={attendeeForm.role}
-                      onChange={(e) =>
-                        setAttendeeForm((p) => ({ ...p, role: e.target.value }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleCommitAttendee();
-                        }
-                      }}
-                      placeholder="VD: PM, Dev Lead, BA, QA..."
-                      className="w-full h-9 px-3 border border-slate-200 rounded-lg text-sm font-normal bg-white outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleCommitAttendee}
-                      className="flex-1 h-9 px-3 rounded-lg bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium transition cursor-pointer"
-                    >
-                      {editingAttendeeId ? "Cập nhật" : "Thêm"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsAddingAttendee(false);
-                        setEditingAttendeeId(null);
-                      }}
-                      className="h-9 w-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 flex items-center justify-center transition cursor-pointer"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddActionItem}
+                    className="h-7 px-2.5 rounded-lg bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                  >
+                    <Plus size={13} />
+                    <span>Thêm công việc</span>
+                  </button>
                 </div>
-              )}
-            </section>
 
-            {/* SECTION 3: NỘI DUNG THẢO LUẬN */}
-            <section className="bg-white border border-slate-200/80 rounded-2xl px-5 py-4 shadow-xs space-y-2.5">
-              <h2 className="text-sm font-semibold text-slate-800">Nội dung thảo luận</h2>
-
-              <div className="space-y-1.5">
-                {draft.discussions.map((line, idx) => (
-                  <div key={idx} className="group flex items-start gap-2">
-                    <span className="text-sm font-medium text-slate-500 pt-1.5 w-6 text-right shrink-0 select-none">
-                      {idx + 1}.
-                    </span>
-                    <input
-                      type="text"
-                      value={line}
-                      onChange={(e) => handleDiscussionChange(idx, e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleAddDiscussion();
-                        }
-                      }}
-                      placeholder="Nhập nội dung thảo luận..."
-                      className="flex-1 h-9 px-3 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-slate-50/40 outline-none transition"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveDiscussion(idx)}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 mt-0.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition cursor-pointer shrink-0"
-                      title="Xóa dòng nội dung"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <label className="text-xs font-normal">Giờ kết thúc (PDF):</label>
+                  <input
+                    type="text"
+                    value={draft.endTime || extractEndTimeFromDateTime(draft.dateTime)}
+                    onChange={(e) => updateDraft((p) => ({ ...p, endTime: e.target.value }))}
+                    placeholder="10:00"
+                    className="w-16 h-7 px-2 border border-slate-200 rounded-lg text-xs text-center text-slate-700 bg-slate-50/70 focus:bg-white outline-none focus:border-blue-500"
+                  />
+                </div>
               </div>
 
-              <div>
-                <button
-                  type="button"
-                  onClick={handleAddDiscussion}
-                  className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Thêm nội dung</span>
-                </button>
-              </div>
-            </section>
-
-            {/* SECTION 4: ACTION ITEMS */}
-            <section className="bg-white border border-slate-200/80 rounded-2xl px-5 py-4 shadow-xs space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-800">Action items</h2>
-                <span className="text-xs text-slate-500 font-normal">
-                  {draft.actionItems.length} công việc
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <div className="flex-1 overflow-auto rounded-xl border border-slate-200">
                 <table className="w-full min-w-[820px] border-collapse text-sm">
-                  <thead>
+                  <thead className="sticky top-0 z-10">
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-700 text-sm font-medium">
-                      <th className="py-2.5 px-3 text-left w-10">#</th>
-                      <th className="py-2.5 px-3 text-left w-[30%]">Công việc</th>
-                      <th className="py-2.5 px-3 text-left w-[14%]">Phụ trách</th>
-                      <th className="py-2.5 px-3 text-left w-[14%]">Phối hợp</th>
-                      <th className="py-2.5 px-3 text-left w-[10%]">Hạn</th>
-                      <th className="py-2.5 px-3 text-left w-[140px]">Trạng thái</th>
-                      <th className="py-2.5 px-3 text-left">Ghi chú</th>
-                      <th className="py-2.5 px-2 w-9"></th>
+                      <th className="py-2 px-2.5 text-left w-10">#</th>
+                      <th className="py-2 px-2.5 text-left w-[32%]">Công việc</th>
+                      <th className="py-2 px-2.5 text-left w-[14%]">Phụ trách</th>
+                      <th className="py-2 px-2.5 text-left w-[14%]">Phối hợp</th>
+                      <th className="py-2 px-2.5 text-left w-[10%]">Hạn</th>
+                      <th className="py-2 px-2.5 text-left w-[138px]">Trạng thái</th>
+                      <th className="py-2 px-2.5 text-left">Ghi chú</th>
+                      <th className="py-2 px-2 w-8"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-slate-700 text-sm font-normal">
@@ -1186,9 +1369,9 @@ export default function ProjectMeetingsTab({
                       <tr>
                         <td
                           colSpan={8}
-                          className="py-8 text-center text-sm text-slate-400 font-normal"
+                          className="py-10 text-center text-sm text-slate-400 font-normal"
                         >
-                          Chưa có action item nào. Bấm &quot;+ Thêm công việc&quot; bên dưới để thêm.
+                          Chưa có action item nào. Bấm &quot;+ Thêm công việc&quot; để bắt đầu.
                         </td>
                       </tr>
                     ) : (
@@ -1197,8 +1380,8 @@ export default function ProjectMeetingsTab({
                           key={item.id || idx}
                           className="group hover:bg-slate-50/70 transition"
                         >
-                          <td className="py-1.5 px-3 text-slate-500 font-mono text-xs">{idx + 1}</td>
-                          <td className="py-1.5 px-1.5">
+                          <td className="py-1 px-2.5 text-slate-500 font-mono text-xs">{idx + 1}</td>
+                          <td className="py-1 px-1">
                             <input
                               type="text"
                               value={item.task}
@@ -1209,7 +1392,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1.5 px-1.5">
+                          <td className="py-1 px-1">
                             <input
                               type="text"
                               list="mom-staff-datalist"
@@ -1221,7 +1404,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1.5 px-1.5">
+                          <td className="py-1 px-1">
                             <input
                               type="text"
                               list="mom-staff-datalist"
@@ -1233,7 +1416,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1.5 px-1.5">
+                          <td className="py-1 px-1">
                             <input
                               type="text"
                               value={item.dueDate || ""}
@@ -1244,7 +1427,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1.5 px-2">
+                          <td className="py-1 px-1.5">
                             <select
                               value={item.status}
                               onChange={(e) =>
@@ -1265,7 +1448,7 @@ export default function ProjectMeetingsTab({
                               ))}
                             </select>
                           </td>
-                          <td className="py-1.5 px-1.5">
+                          <td className="py-1 px-1">
                             <input
                               type="text"
                               value={item.notes || ""}
@@ -1276,7 +1459,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-700 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1.5 px-2 text-right">
+                          <td className="py-1 px-1.5 text-right">
                             <button
                               type="button"
                               onClick={() => handleRemoveActionItem(idx)}
@@ -1292,32 +1475,68 @@ export default function ProjectMeetingsTab({
                   </tbody>
                 </table>
               </div>
-
-              <div className="flex items-center justify-between flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleAddActionItem}
-                  className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Thêm công việc</span>
-                </button>
-
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <label className="text-xs font-normal">Giờ kết thúc cuộc họp (hiển thị trên PDF):</label>
-                  <input
-                    type="text"
-                    value={draft.endTime || extractEndTimeFromDateTime(draft.dateTime)}
-                    onChange={(e) => updateDraft((p) => ({ ...p, endTime: e.target.value }))}
-                    placeholder="10:00"
-                    className="w-20 h-8 px-2 border border-slate-200 rounded-lg text-sm text-center text-slate-700 bg-slate-50/70 focus:bg-white outline-none focus:border-blue-500"
-                  />
-                </div>
-              </div>
             </section>
           </>
         )}
       </div>
+
+      {/* MODAL: LƯU MẪU */}
+      {isSaveTemplateModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100">
+              <h3 className="text-sm font-semibold text-slate-800">
+                Lưu cuộc họp hiện tại làm mẫu
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsSaveTemplateModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Tên mẫu cuộc họp <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={templateNameInput}
+                  onChange={(e) => setTemplateNameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && templateNameInput.trim()) {
+                      handleConfirmSaveTemplate();
+                    }
+                  }}
+                  placeholder="VD: Họp định kỳ tuần, Họp nghiệm thu..."
+                  className="w-full h-9 px-3 border border-slate-200 rounded-xl text-sm font-normal outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  autoFocus
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsSaveTemplateModalOpen(false)}
+                  className="h-9 px-3.5 rounded-xl border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSaveTemplate}
+                  disabled={!templateNameInput.trim()}
+                  className="h-9 px-4 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium cursor-pointer disabled:opacity-40"
+                >
+                  Lưu mẫu
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: XEM TRƯỚC MẪU BIÊN BẢN CHUẨN JPROTECH & XUẤT PDF */}
       {isPreviewModalOpen && draft && (
