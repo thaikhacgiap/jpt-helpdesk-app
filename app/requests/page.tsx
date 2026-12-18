@@ -46,7 +46,11 @@ import {
   Link as LinkIcon,
   ExternalLink,
   Paperclip,
-  Briefcase
+  Briefcase,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Minimize2
 } from "lucide-react";
 
 const TT_TYPE_OPTIONS = [
@@ -175,6 +179,86 @@ export default function RequestsPage() {
   // Modal States
   const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
   const canDeleteRequest = canDeleteResource(currentUserRole, "request");
+
+  // Bottom split panes visibility ("Đang xử lý" & "Đã xử lý xong")
+  const [showInProgressPane, setShowInProgressPane] = useState(true);
+  const [showCompletedPane, setShowCompletedPane] = useState(true);
+
+  const handleToggleInProgressPane = () => {
+    if (showInProgressPane && !showCompletedPane) {
+      setShowCompletedPane(true);
+      return;
+    }
+    setShowInProgressPane((prev) => !prev);
+  };
+
+  const handleToggleCompletedPane = () => {
+    if (showCompletedPane && !showInProgressPane) {
+      setShowInProgressPane(true);
+      return;
+    }
+    setShowCompletedPane((prev) => !prev);
+  };
+
+  const handleFocusBottomPane = (pane: "in_progress" | "completed" | "both") => {
+    if (pane === "both") {
+      setShowInProgressPane(true);
+      setShowCompletedPane(true);
+    } else if (pane === "in_progress") {
+      setShowInProgressPane(true);
+      setShowCompletedPane(false);
+    } else {
+      setShowInProgressPane(false);
+      setShowCompletedPane(true);
+    }
+  };
+
+  const renderBottomPaneHeaderControls = (variant: TableVariant | boolean) => {
+    const isInProgress = variant === "in_progress";
+    const isCompleted = variant === "completed";
+    if (!isInProgress && !isCompleted) return null;
+
+    const bothVisible = showInProgressPane && showCompletedPane;
+
+    if (!bothVisible) {
+      return (
+        <button
+          type="button"
+          onClick={() => handleFocusBottomPane("both")}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-[11px] font-medium transition cursor-pointer"
+          title="Hiển thị lại cả 2 cửa sổ Đang xử lý và Đã xử lý xong"
+        >
+          <Minimize2 size={12} />
+          <span>Hiện cả 2</span>
+        </button>
+      );
+    }
+
+    return (
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => handleFocusBottomPane(isInProgress ? "in_progress" : "completed")}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-600 hover:text-teal-700 hover:border-teal-200 text-[11px] font-medium transition cursor-pointer"
+          title="Phóng to cửa sổ này (ẩn cửa sổ còn lại)"
+        >
+          <Maximize2 size={12} />
+          <span>Mở rộng</span>
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            isInProgress ? handleToggleInProgressPane() : handleToggleCompletedPane()
+          }
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-800 text-[11px] font-medium transition cursor-pointer"
+          title="Ẩn cửa sổ này để mở rộng cửa sổ còn lại"
+        >
+          <EyeOff size={12} />
+          <span>Ẩn</span>
+        </button>
+      </div>
+    );
+  };
 
   useEffect(() => {
     setCurrentUserRole(getCurrentUser()?.role ?? null);
@@ -1491,14 +1575,15 @@ export default function RequestsPage() {
 
     return (
       <div className={`bg-white rounded-xl border border-slate-200/60 shadow-xs overflow-hidden flex flex-col min-h-0 ${isPending ? 'h-[230px] shrink-0' : 'h-full flex-1'}`}>
-        <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex justify-between items-center shrink-0">
-          <h3 className="text-xs font-semibold text-slate-700 tracking-wide uppercase flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${dotColor}`} />
-            <span>{title}</span>
-            <span className={`ml-1.5 px-2 py-0.5 rounded-full text-xs font-bold ${badgeColor}`}>
+        <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex justify-between items-center gap-2 shrink-0">
+          <h3 className="text-xs font-semibold text-slate-700 tracking-wide uppercase flex items-center gap-2 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+            <span className="truncate">{title}</span>
+            <span className={`ml-1.5 px-2 py-0.5 rounded-full text-xs font-bold shrink-0 ${badgeColor}`}>
               {list.length}
             </span>
           </h3>
+          {renderBottomPaneHeaderControls(variant)}
         </div>
 
         <div className="table-scroll flex-1 min-h-0 overflow-auto">
@@ -1702,14 +1787,15 @@ export default function RequestsPage() {
 
     return (
       <div className={`bg-white rounded-xl border border-slate-200/60 shadow-xs overflow-hidden flex flex-col min-h-0 ${isPending ? 'h-[230px] shrink-0' : 'h-full flex-1'}`}>
-        <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex justify-between items-center shrink-0">
-          <h3 className="text-xs font-semibold text-slate-700 tracking-wide uppercase flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${dotColor}`} />
-            <span>{title}</span>
-            <span className={`ml-1.5 px-2 py-0.5 rounded-full text-xs font-bold ${badgeColor}`}>
+        <div className="bg-slate-50 px-4 py-2 border-b border-slate-200 flex justify-between items-center gap-2 shrink-0">
+          <h3 className="text-xs font-semibold text-slate-700 tracking-wide uppercase flex items-center gap-2 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+            <span className="truncate">{title}</span>
+            <span className={`ml-1.5 px-2 py-0.5 rounded-full text-xs font-bold shrink-0 ${badgeColor}`}>
               {list.length}
             </span>
           </h3>
+          {renderBottomPaneHeaderControls(variant)}
         </div>
 
         <div className="table-scroll flex-1 min-h-0 overflow-auto">
@@ -2127,6 +2213,51 @@ export default function RequestsPage() {
                 <option value="Rejected">Hủy bỏ / Từ chối</option>
               </select>
             </div>
+
+            {/* Bottom Panes Visibility Toggle */}
+            <div className="flex items-center gap-1.5 pl-1 sm:border-l sm:border-slate-200 sm:pl-3">
+              <button
+                type="button"
+                onClick={handleToggleInProgressPane}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                  showInProgressPane
+                    ? "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                    : "bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                }`}
+                title={
+                  showInProgressPane
+                    ? showCompletedPane
+                      ? "Tắt cửa sổ Đang xử lý (mở rộng Đã xử lý xong)"
+                      : "Đang hiển thị toàn chiều rộng — bấm để hiện lại cả 2 cửa sổ"
+                    : "Bật lại cửa sổ Đang xử lý"
+                }
+              >
+                <span className={`w-2 h-2 rounded-full ${showInProgressPane ? "bg-amber-500" : "bg-slate-300"}`} />
+                <span>Đang xử lý</span>
+                {showInProgressPane ? <Eye size={13} /> : <EyeOff size={13} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleCompletedPane}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                  showCompletedPane
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                    : "bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                }`}
+                title={
+                  showCompletedPane
+                    ? showInProgressPane
+                      ? "Tắt cửa sổ Đã xử lý xong (mở rộng Đang xử lý)"
+                      : "Đang hiển thị toàn chiều rộng — bấm để hiện lại cả 2 cửa sổ"
+                    : "Bật lại cửa sổ Đã xử lý xong"
+                }
+              >
+                <span className={`w-2 h-2 rounded-full ${showCompletedPane ? "bg-emerald-500" : "bg-slate-300"}`} />
+                <span>Đã xử lý xong</span>
+                {showCompletedPane ? <Eye size={13} /> : <EyeOff size={13} />}
+              </button>
+            </div>
           </div>
 
           {/* Create Button in Filter Bar */}
@@ -2170,19 +2301,25 @@ export default function RequestsPage() {
                 "pending"
               )}
               {/* Bảng phía dưới chia thành 2 bảng riêng biệt: Trái (Đang xử lý) & Phải (Đã xử lý xong) */}
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-3 min-h-0 overflow-hidden">
-                {renderCustomerTicketsTable(
-                  "Yêu cầu khách hàng đang xử lý", 
-                  inProgressCustomerTickets, 
-                  "Không có yêu cầu khách hàng nào đang trong quá trình xử lý.", 
-                  "in_progress"
-                )}
-                {renderCustomerTicketsTable(
-                  "Yêu cầu khách hàng đã xử lý xong", 
-                  completedCustomerTickets, 
-                  "Không có yêu cầu khách hàng nào đã hoàn thành.", 
-                  "completed"
-                )}
+              <div
+                className={`flex-1 grid grid-cols-1 ${
+                  showInProgressPane && showCompletedPane ? "lg:grid-cols-2" : ""
+                } gap-3 min-h-0 overflow-hidden`}
+              >
+                {showInProgressPane &&
+                  renderCustomerTicketsTable(
+                    "Yêu cầu khách hàng đang xử lý", 
+                    inProgressCustomerTickets, 
+                    "Không có yêu cầu khách hàng nào đang trong quá trình xử lý.", 
+                    "in_progress"
+                  )}
+                {showCompletedPane &&
+                  renderCustomerTicketsTable(
+                    "Yêu cầu khách hàng đã xử lý xong", 
+                    completedCustomerTickets, 
+                    "Không có yêu cầu khách hàng nào đã hoàn thành.", 
+                    "completed"
+                  )}
               </div>
             </>
           ) : activeTab === "service" ? (
@@ -2194,19 +2331,25 @@ export default function RequestsPage() {
                 "pending"
               )}
               {/* Bảng phía dưới chia thành 2 bảng riêng biệt: Trái (Đang xử lý) & Phải (Đã xử lý xong) */}
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-3 min-h-0 overflow-hidden">
-                {renderInternalTasksTable(
-                  "Yêu cầu thực hiện dịch vụ đang xử lý", 
-                  inProgressServiceRequests, 
-                  "Hiện tại không có yêu cầu dịch vụ nào đang được xử lý.", 
-                  "in_progress"
-                )}
-                {renderInternalTasksTable(
-                  "Yêu cầu thực hiện dịch vụ đã xử lý xong", 
-                  completedServiceRequests, 
-                  "Hiện tại không có yêu cầu dịch vụ nào đã hoàn thành.", 
-                  "completed"
-                )}
+              <div
+                className={`flex-1 grid grid-cols-1 ${
+                  showInProgressPane && showCompletedPane ? "lg:grid-cols-2" : ""
+                } gap-3 min-h-0 overflow-hidden`}
+              >
+                {showInProgressPane &&
+                  renderInternalTasksTable(
+                    "Yêu cầu thực hiện dịch vụ đang xử lý", 
+                    inProgressServiceRequests, 
+                    "Hiện tại không có yêu cầu dịch vụ nào đang được xử lý.", 
+                    "in_progress"
+                  )}
+                {showCompletedPane &&
+                  renderInternalTasksTable(
+                    "Yêu cầu thực hiện dịch vụ đã xử lý xong", 
+                    completedServiceRequests, 
+                    "Hiện tại không có yêu cầu dịch vụ nào đã hoàn thành.", 
+                    "completed"
+                  )}
               </div>
             </>
           ) : (
@@ -2218,19 +2361,25 @@ export default function RequestsPage() {
                 "pending"
               )}
               {/* Bảng phía dưới chia thành 2 bảng riêng biệt: Trái (Đang xử lý) & Phải (Đã xử lý xong) */}
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-3 min-h-0 overflow-hidden">
-                {renderInternalTasksTable(
-                  "Yêu cầu công việc cá nhân đang xử lý", 
-                  inProgressTaskRequests, 
-                  "Hiện tại không có yêu cầu công việc cá nhân nào đang được xử lý.", 
-                  "in_progress"
-                )}
-                {renderInternalTasksTable(
-                  "Yêu cầu công việc cá nhân đã xử lý xong", 
-                  completedTaskRequests, 
-                  "Hiện tại không có yêu cầu công việc cá nhân nào đã hoàn thành.", 
-                  "completed"
-                )}
+              <div
+                className={`flex-1 grid grid-cols-1 ${
+                  showInProgressPane && showCompletedPane ? "lg:grid-cols-2" : ""
+                } gap-3 min-h-0 overflow-hidden`}
+              >
+                {showInProgressPane &&
+                  renderInternalTasksTable(
+                    "Yêu cầu công việc cá nhân đang xử lý", 
+                    inProgressTaskRequests, 
+                    "Hiện tại không có yêu cầu công việc cá nhân nào đang được xử lý.", 
+                    "in_progress"
+                  )}
+                {showCompletedPane &&
+                  renderInternalTasksTable(
+                    "Yêu cầu công việc cá nhân đã xử lý xong", 
+                    completedTaskRequests, 
+                    "Hiện tại không có yêu cầu công việc cá nhân nào đã hoàn thành.", 
+                    "completed"
+                  )}
               </div>
             </>
           )}
