@@ -216,6 +216,7 @@ export interface Project {
   risks?: ProjectRiskItem[];
   meetings?: ProjectMeeting[];
   meetingTemplates?: ProjectMeetingTemplate[];
+  reportNotes?: Record<string, string>;
 }
 
 const DEFAULT_PROJECTS: Project[] = [
@@ -1262,6 +1263,10 @@ export function fromDbProject(r: any): Project {
     meetingTemplates: Array.isArray(r.meetingTemplates)
       ? r.meetingTemplates
       : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && Array.isArray(r.plan.meetingTemplates) ? r.plan.meetingTemplates : []),
+    reportNotes:
+      r.reportNotes && typeof r.reportNotes === 'object'
+        ? r.reportNotes
+        : (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && r.plan.reportNotes && typeof r.plan.reportNotes === 'object' ? r.plan.reportNotes : {}),
   };
 }
 
@@ -1295,7 +1300,8 @@ export function toDbProject(p: Partial<Project>): any {
     p.stage !== undefined ||
     p.risks !== undefined ||
     p.meetings !== undefined ||
-    p.meetingTemplates !== undefined
+    p.meetingTemplates !== undefined ||
+    p.reportNotes !== undefined
   ) {
     const hasSubPlans = p.subPlans && p.subPlans.length > 0;
     const hasCustomMain = p.mainPlanName && p.mainPlanName !== "M-Plan";
@@ -1303,8 +1309,9 @@ export function toDbProject(p: Partial<Project>): any {
     const hasRisks = Array.isArray(p.risks) && p.risks.length > 0;
     const hasMeetings = Array.isArray(p.meetings) && p.meetings.length > 0;
     const hasMeetingTemplates = Array.isArray(p.meetingTemplates) && p.meetingTemplates.length > 0;
+    const hasReportNotes = p.reportNotes && Object.keys(p.reportNotes).length > 0;
     const tasks = Array.isArray(p.plan) ? p.plan : (p.plan && (p.plan as any).tasks ? (p.plan as any).tasks : []);
-    if (hasSubPlans || hasCustomMain || hasStage || hasRisks || hasMeetings || hasMeetingTemplates) {
+    if (hasSubPlans || hasCustomMain || hasStage || hasRisks || hasMeetings || hasMeetingTemplates || hasReportNotes) {
       dbObj.plan = {
         isMultiPlan: true,
         mainPlanName: p.mainPlanName || "M-Plan",
@@ -1314,6 +1321,7 @@ export function toDbProject(p: Partial<Project>): any {
         risks: p.risks || [],
         meetings: p.meetings || [],
         meetingTemplates: p.meetingTemplates || [],
+        reportNotes: p.reportNotes || {},
       };
     } else {
       dbObj.plan = tasks;

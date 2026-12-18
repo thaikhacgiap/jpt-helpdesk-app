@@ -52,6 +52,7 @@ import {
   PROJECT_STAGE_OPTIONS
 } from "@/lib/project-operations";
 import ProjectMeetingsTab from "@/components/projects/project-meetings-tab";
+import ProjectReportTab from "@/components/projects/project-report-tab";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
@@ -488,7 +489,7 @@ export default function ProjectDetailPage() {
   const [allContracts, setAllContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
   const [editLinkSource, setEditLinkSource] = useState<"contract" | "opportunity">("contract");
-  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "gantt" | "timeline" | "document" | "meetings">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "gantt" | "timeline" | "document" | "meetings" | "report">("overview");
 
   // Overview Tab Edit States
   const [isEditingDesc, setIsEditingDesc] = useState(false);
@@ -790,6 +791,16 @@ export default function ProjectDetailPage() {
     }
     setProject((prev) => (prev ? { ...prev, ...updates } : null));
     const updated = await updateProjectAsync(project.id, updates);
+    if (updated) {
+      setProject({ ...updated });
+    }
+  };
+
+  const handleSaveProjectReportNotes = async (nextReportNotes: Record<string, string>) => {
+    if (!project) return;
+    lastLocalActionTime.current = Date.now();
+    setProject((prev) => (prev ? { ...prev, reportNotes: nextReportNotes } : null));
+    const updated = await updateProjectAsync(project.id, { reportNotes: nextReportNotes });
     if (updated) {
       setProject({ ...updated });
     }
@@ -4022,6 +4033,17 @@ export default function ProjectDetailPage() {
               </span>
             )}
           </button>
+
+          <button
+            onClick={() => setActiveTab("report")}
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === "report"
+                ? "border-blue-600 text-blue-600 font-bold"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <span>Báo cáo</span>
+          </button>
         </div>
       </div>
 
@@ -7198,6 +7220,15 @@ export default function ProjectDetailPage() {
             project={project}
             staffList={staffList}
             onSaveMeetings={handleSaveProjectMeetings}
+          />
+        )}
+
+        {/* TAB 6: BÁO CÁO DỰ ÁN */}
+        {activeTab === "report" && (
+          <ProjectReportTab
+            project={project}
+            staffList={staffList}
+            onSaveReportNotes={handleSaveProjectReportNotes}
           />
         )}
 
