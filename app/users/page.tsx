@@ -752,8 +752,12 @@ function UsersPageContent() {
                       {/* Name */}
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold text-xs uppercase select-none">
-                            {u.name.charAt(0)}
+                          <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold text-xs uppercase select-none overflow-hidden shrink-0">
+                            {u.avatarUrl ? (
+                              <img src={u.avatarUrl} alt={u.name} className="w-full h-full object-cover" />
+                            ) : (
+                              u.name.charAt(0)
+                            )}
                           </div>
                           <div>
                             <span className="font-bold text-slate-800 text-sm block">{u.name}</span>
@@ -1220,8 +1224,12 @@ function UsersPageContent() {
               {/* Target User Info Summary */}
               <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-slate-700 font-bold text-sm uppercase">
-                    {roleTargetUser.name.charAt(0)}
+                  <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-slate-700 font-bold text-sm uppercase overflow-hidden shrink-0">
+                    {roleTargetUser.avatarUrl ? (
+                      <img src={roleTargetUser.avatarUrl} alt={roleTargetUser.name} className="w-full h-full object-cover" />
+                    ) : (
+                      roleTargetUser.name.charAt(0)
+                    )}
                   </div>
                   <div>
                     <h4 className="font-bold text-slate-800 text-sm">{roleTargetUser.name}</h4>

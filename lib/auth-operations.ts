@@ -12,6 +12,7 @@ export interface UserSession {
   customerId?: string; // Associated customer ID from customers table
   permissions?: string[]; // Paths authorized, e.g., ["/dashboard", "/requests"]
   loginAt?: string; // Timestamp when the user started the current session
+  avatarUrl?: string; // User avatar image (base64 data URL or URL)
 }
 
 export interface SystemUser {
@@ -27,6 +28,7 @@ export interface SystemUser {
   created_at: string;
   groupId: string; // Group association ID
   customerId?: string; // Associated customer ID from customers table
+  avatarUrl?: string;
 }
 
 export interface UserGroup {
@@ -170,7 +172,7 @@ export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemU
   return withCache<SystemUser[]>(
     "auth_users:all",
     async () => {
-      const [{ data, error }, { data: nsData }] = await Promise.all([
+      const [{ data, error }, { data: nsData }, avatarsMap] = await Promise.all([
         supabase
           .from("system_users")
           .select("*")
@@ -178,6 +180,7 @@ export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemU
         supabase
           .from("nhan_su")
           .select("email, ten_nhan_su, so_dien_thoai, bo_phan"),
+        fetchAllUserAvatars(forceRefresh),
       ]);
       
       if (error) {
@@ -193,8 +196,9 @@ export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemU
       });
 
       return (data || []).map(u => {
-        const nsMatch = u.role !== "Customer" && u.email
-          ? nsByEmail.get(u.email.toLowerCase().trim())
+        const emailLower = u.email ? u.email.toLowerCase().trim() : "";
+        const nsMatch = u.role !== "Customer" && emailLower
+          ? nsByEmail.get(emailLower)
           : undefined;
         return {
           id: u.id,
@@ -208,7 +212,8 @@ export async function fetchUsers(forceRefresh: boolean = false): Promise<SystemU
           password: u.password,
           groupId: u.group_id,
           customerId: u.customer_id,
-          created_at: u.created_at
+          created_at: u.created_at,
+          avatarUrl: emailLower ? avatarsMap[emailLower] : undefined,
         };
       });
     },
@@ -310,6 +315,8 @@ export async function login(email: string, password?: string): Promise<{ success
     }
   }
 
+  const avatarUrl = await fetchUserAvatar(userData.email);
+
   const session: UserSession = {
     email: userData.email,
     name: resolvedName,
@@ -319,7 +326,8 @@ export async function login(email: string, password?: string): Promise<{ success
     phone: resolvedPhone,
     customerId: userData.customer_id,
     permissions: resolvedPermissions,
-    loginAt: new Date().toISOString()
+    loginAt: new Date().toISOString(),
+    avatarUrl: avatarUrl || undefined,
   };
 
   if (isClient()) {
@@ -896,12 +904,14 @@ export async function syncCurrentUserFromNhanSu(
     }
 
     const current = getCurrentUser();
+    const avatarUrl = await fetchUserAvatar(cleanEmail);
     if (current && isClient() && current.email.toLowerCase().trim() === cleanEmail) {
       const updatedSession: UserSession = {
         ...current,
         name: syncedName || current.name,
         phone: syncedPhone,
         department: syncedDept || current.department,
+        avatarUrl: avatarUrl !== null ? (avatarUrl || undefined) : current.avatarUrl,
       };
       localStorage.setItem("jpt_auth_session", JSON.stringify(updatedSession));
       return { matched: true, updatedUser: updatedSession, nhanSu: nsMatch };
@@ -971,6 +981,147 @@ export async function updateCurrentUserProfile(
       };
       localStorage.setItem("jpt_auth_session", JSON.stringify(updatedSession));
       logOperation("Cập nhật thông tin", `Người dùng ${updatedSession.name} đã cập nhật thông tin cá nhân.`);
+      return { success: true, updatedUser: updatedSession };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: `Lỗi hệ thống: ${err.message || String(err)}` };
+  }
+}
+
+const USER_AVATAR_PREFIX = "user_avatar:";
+
+/**
+ * Fetch a single user's avatar URL from Supabase system_settings (5-min cache)
+ */
+export async function fetchUserAvatar(
+  email: string,
+  forceRefresh: boolean = false
+): Promise<string | null> {
+  const cleanEmail = email.toLowerCase().trim();
+  if (!cleanEmail) return null;
+  const key = `${USER_AVATAR_PREFIX}${cleanEmail}`;
+
+  return withCache<string | null>(
+    `user_avatar:${cleanEmail}`,
+    async () => {
+      try {
+        const { data, error } = await supabase
+          .from("system_settings")
+          .select("setting_value")
+          .eq("setting_key", key)
+          .maybeSingle();
+
+        if (error || !data) return null;
+        const val = data.setting_value as any;
+        return typeof val?.avatarUrl === "string" && val.avatarUrl.trim()
+          ? val.avatarUrl
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    300,
+    forceRefresh
+  );
+}
+
+/**
+ * Fetch all user avatars as a map { [emailLower]: avatarUrl } (5-min cache)
+ */
+export async function fetchAllUserAvatars(
+  forceRefresh: boolean = false
+): Promise<Record<string, string>> {
+  return withCache<Record<string, string>>(
+    "user_avatar:all",
+    async () => {
+      try {
+        const { data, error } = await supabase
+          .from("system_settings")
+          .select("setting_key, setting_value")
+          .like("setting_key", `${USER_AVATAR_PREFIX}%`);
+
+        if (error || !data) return {};
+        const map: Record<string, string> = {};
+        data.forEach((row: any) => {
+          const email = String(row.setting_key || "").slice(USER_AVATAR_PREFIX.length).toLowerCase().trim();
+          const url = row.setting_value?.avatarUrl;
+          if (email && typeof url === "string" && url.trim()) {
+            map[email] = url;
+          }
+        });
+        return map;
+      } catch {
+        return {};
+      }
+    },
+    300,
+    forceRefresh
+  );
+}
+
+/**
+ * Save or clear current user's avatar image in Supabase system_settings & local session
+ */
+export async function updateCurrentUserAvatar(
+  email: string,
+  avatarUrl: string | null
+): Promise<{ success: boolean; updatedUser?: UserSession; error?: string }> {
+  try {
+    const cleanEmail = email.toLowerCase().trim();
+    if (!cleanEmail) {
+      return { success: false, error: "Không xác định được email người dùng." };
+    }
+    const settingKey = `${USER_AVATAR_PREFIX}${cleanEmail}`;
+
+    if (avatarUrl) {
+      const { error } = await supabase
+        .from("system_settings")
+        .upsert(
+          {
+            setting_key: settingKey,
+            setting_value: { avatarUrl },
+            description: `Avatar người dùng ${cleanEmail}`,
+            updated_at: new Date().toISOString(),
+            updated_by: cleanEmail,
+          },
+          { onConflict: "setting_key" }
+        );
+
+      if (error) {
+        console.error("Error saving user avatar:", error);
+        return { success: false, error: "Lỗi khi lưu ảnh đại diện: " + error.message };
+      }
+    } else {
+      const { error } = await supabase
+        .from("system_settings")
+        .delete()
+        .eq("setting_key", settingKey);
+
+      if (error) {
+        console.error("Error removing user avatar:", error);
+        return { success: false, error: "Lỗi khi xóa ảnh đại diện: " + error.message };
+      }
+    }
+
+    invalidateCache("user_avatar");
+    invalidateCache("auth_users");
+
+    const current = getCurrentUser();
+    if (current && isClient() && current.email.toLowerCase().trim() === cleanEmail) {
+      const updatedSession: UserSession = {
+        ...current,
+        avatarUrl: avatarUrl || undefined,
+      };
+      localStorage.setItem("jpt_auth_session", JSON.stringify(updatedSession));
+      try {
+        window.dispatchEvent(new Event("jpt-auth-change"));
+      } catch {}
+      logOperation(
+        avatarUrl ? "Cập nhật ảnh đại diện" : "Xóa ảnh đại diện",
+        `Người dùng ${updatedSession.name} (${cleanEmail}) đã ${avatarUrl ? "cập nhật" : "xóa"} ảnh đại diện.`
+      );
       return { success: true, updatedUser: updatedSession };
     }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   X,
   User,
@@ -18,6 +18,8 @@ import {
   Layers,
   Sparkles,
   Save,
+  Camera,
+  Trash2,
 } from "lucide-react";
 import {
   UserSession,
@@ -25,7 +27,48 @@ import {
   changeCurrentUserPassword,
   updateCurrentUserProfile,
   syncCurrentUserFromNhanSu,
+  fetchUserAvatar,
+  updateCurrentUserAvatar,
 } from "@/lib/auth-operations";
+
+/**
+ * Center-crop and compress an uploaded image file to a crisp 180x180 data URL (~6-15KB)
+ */
+async function compressAvatarImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Không thể đọc tệp hình ảnh."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Tệp hình ảnh không hợp lệ."));
+      img.onload = () => {
+        const size = 180;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Trình duyệt không hỗ trợ xử lý ảnh."));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        try {
+          const webp = canvas.toDataURL("image/webp", 0.85);
+          if (webp.startsWith("data:image/webp")) {
+            resolve(webp);
+            return;
+          }
+        } catch {}
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -48,7 +91,9 @@ export default function UserProfileModal({
   const [isSyncedFromNhanSu, setIsSyncedFromNhanSu] = useState(false);
   const [nhanSuCode, setNhanSuCode] = useState<string>("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [savingAvatar, setSavingAvatar] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   // Password form state
   const [oldPassword, setOldPassword] = useState("");
@@ -70,6 +115,13 @@ export default function UserProfileModal({
         setName(current.name || "");
         setPhone(current.phone || "");
         setDepartment(current.department || "");
+
+        // Tải ảnh đại diện mới nhất từ Supabase (áp dụng cho mọi loại tài khoản)
+        fetchUserAvatar(current.email).then((avatarUrl) => {
+          if (avatarUrl && avatarUrl !== current.avatarUrl) {
+            setUser((prev) => (prev ? { ...prev, avatarUrl } : prev));
+          }
+        });
 
         // Tự động đối chiếu và đồng bộ Họ tên, SĐT, Phòng ban từ bảng Danh sách Nhân sự
         if (current.role !== "Customer") {
@@ -108,6 +160,61 @@ export default function UserProfileModal({
   }, [isOpen, onClose]);
 
   if (!isOpen || !user) return null;
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      setProfileMsg({ type: "error", text: "Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP, GIF)." });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setProfileMsg({ type: "error", text: "Kích thước ảnh tối đa 10MB." });
+      return;
+    }
+
+    setSavingAvatar(true);
+    setProfileMsg(null);
+    try {
+      const compressedDataUrl = await compressAvatarImage(file);
+      const res = await updateCurrentUserAvatar(user.email, compressedDataUrl);
+      if (res.success && res.updatedUser) {
+        setUser(res.updatedUser);
+        onUserUpdated?.(res.updatedUser);
+        setProfileMsg({ type: "success", text: "Đã cập nhật ảnh đại diện thành công!" });
+        setTimeout(() => setProfileMsg(null), 3500);
+      } else {
+        setProfileMsg({ type: "error", text: res.error || "Không thể lưu ảnh đại diện." });
+      }
+    } catch (err: any) {
+      setProfileMsg({ type: "error", text: err?.message || "Lỗi xử lý hình ảnh." });
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!user.avatarUrl) return;
+    setSavingAvatar(true);
+    setProfileMsg(null);
+    try {
+      const res = await updateCurrentUserAvatar(user.email, null);
+      if (res.success && res.updatedUser) {
+        setUser(res.updatedUser);
+        onUserUpdated?.(res.updatedUser);
+        setProfileMsg({ type: "success", text: "Đã xóa ảnh đại diện." });
+        setTimeout(() => setProfileMsg(null), 3000);
+      } else {
+        setProfileMsg({ type: "error", text: res.error || "Không thể xóa ảnh đại diện." });
+      }
+    } catch (err: any) {
+      setProfileMsg({ type: "error", text: err?.message || "Lỗi hệ thống khi xóa ảnh." });
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,12 +304,42 @@ export default function UserProfileModal({
         className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Hidden file input for avatar selection */}
+        <input
+          ref={avatarInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleAvatarFileChange}
+          className="hidden"
+        />
+
         {/* Header */}
         <div className="px-6 py-4.5 bg-gradient-to-r from-slate-900 via-slate-850 to-slate-900 text-white flex items-center justify-between border-b border-slate-800">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 flex items-center justify-center text-white font-bold text-base shadow-md shrink-0">
-              {user.name ? user.name.charAt(0).toUpperCase() : <User size={20} />}
-            </div>
+          <div className="flex items-center gap-3.5">
+            <button
+              type="button"
+              onClick={() => !savingAvatar && avatarInputRef.current?.click()}
+              disabled={savingAvatar}
+              title="Bấm để chọn ảnh đại diện mới"
+              className="relative w-12 h-12 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 flex items-center justify-center text-white font-bold text-lg shadow-md shrink-0 overflow-hidden group cursor-pointer ring-2 ring-white/15 hover:ring-cyan-400/80 transition"
+            >
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.name || "Avatar"}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>{user.name ? user.name.charAt(0).toUpperCase() : <User size={20} />}</span>
+              )}
+              <div className="absolute inset-0 bg-slate-950/55 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                {savingAvatar ? (
+                  <Loader2 size={16} className="animate-spin text-white" />
+                ) : (
+                  <Camera size={16} className="text-white" />
+                )}
+              </div>
+            </button>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-black tracking-tight">{user.name || "Thông Tin Tài Khoản"}</h3>
@@ -285,6 +422,50 @@ export default function UserProfileModal({
                   <span>{profileMsg.text}</span>
                 </div>
               )}
+
+              {/* Ảnh đại diện (Avatar) */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 flex items-center justify-center text-white font-bold text-base overflow-hidden shrink-0 shadow-xs">
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={user.name || "Avatar"}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>{user.name ? user.name.charAt(0).toUpperCase() : <User size={18} />}</span>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">Ảnh đại diện</p>
+                    <p className="text-[11px] text-slate-500">JPG, PNG, WebP · Tự động căn vuông & tối ưu dung lượng</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingAvatar}
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-teal-700 border border-teal-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    {savingAvatar ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
+                    <span>{user.avatarUrl ? "Đổi ảnh" : "Chọn ảnh"}</span>
+                  </button>
+                  {user.avatarUrl && (
+                    <button
+                      type="button"
+                      disabled={savingAvatar}
+                      onClick={handleRemoveAvatar}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-red-50 text-slate-500 hover:text-red-600 border border-slate-200 hover:border-red-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                      title="Xóa ảnh đại diện"
+                    >
+                      <Trash2 size={13} />
+                      <span>Xóa</span>
+                    </button>
+                  )}
+                </div>
+              </div>
 
               {user.role !== "Customer" && (
                 <div className="p-3 rounded-xl border border-blue-100 bg-blue-50/70 text-blue-800 text-xs flex items-start gap-2">

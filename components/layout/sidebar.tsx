@@ -360,8 +360,18 @@ export default function Sidebar() {
           className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-750 border border-slate-700/70 hover:border-cyan-500/50 text-left transition-all duration-200 cursor-pointer group shadow-sm"
           title="Xem thông tin người dùng & Đổi mật khẩu"
         >
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-500 to-cyan-600 flex items-center justify-center text-white font-black text-xs shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-            {user?.name ? user.name.charAt(0).toUpperCase() : <User size={15} />}
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-500 to-cyan-600 flex items-center justify-center text-white font-black text-xs shrink-0 shadow-xs group-hover:scale-105 transition-transform overflow-hidden">
+            {user?.avatarUrl ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.name || "Avatar"}
+                className="w-full h-full object-cover"
+              />
+            ) : user?.name ? (
+              user.name.charAt(0).toUpperCase()
+            ) : (
+              <User size={15} />
+            )}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xs font-bold text-white truncate group-hover:text-cyan-300 transition-colors">
