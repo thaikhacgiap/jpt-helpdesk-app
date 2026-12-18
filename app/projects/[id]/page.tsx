@@ -53,6 +53,7 @@ import {
 } from "@/lib/project-operations";
 import ProjectMeetingsTab from "@/components/projects/project-meetings-tab";
 import ProjectReportTab from "@/components/projects/project-report-tab";
+import ProjectDashboardTab from "@/components/projects/project-dashboard-tab";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
@@ -489,7 +490,7 @@ export default function ProjectDetailPage() {
   const [allContracts, setAllContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
   const [editLinkSource, setEditLinkSource] = useState<"contract" | "opportunity">("contract");
-  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "gantt" | "timeline" | "document" | "meetings" | "report">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "dashboard" | "timeline" | "document" | "meetings" | "report">("overview");
 
   // Overview Tab Edit States
   const [isEditingDesc, setIsEditingDesc] = useState(false);
@@ -3661,157 +3662,6 @@ export default function ProjectDetailPage() {
     return currentPlanTasks.filter(t => t.phase.toLowerCase().includes(phaseName.split(':')[0].toLowerCase().trim()));
   };
 
-  // Calculate Gantt Chart day-by-day data
-  const calculateGanttData = () => {
-    if (!project || !currentPlanTasks || currentPlanTasks.length === 0) {
-      return { tasks: [], days: [], monthGroups: [], todayIdx: -1 };
-    }
-
-    const plan = currentPlanTasks;
-
-    // 1. Resolve effective dates, level, and progress for every task in the hierarchy
-    const taskDetails = plan.map((t, idx) => {
-      const lvl = resolveTaskLevel(t);
-      const isHeader = lvl === 'Phase' || !!t.isHeader;
-      const progressInfo = getResolvedTaskProgress(plan, idx);
-
-      const resolvedDates = getResolvedTaskDates(plan, idx);
-      let effectiveStart = resolvedDates.startDate;
-      let effectiveEnd = resolvedDates.endDate;
-
-      // Fallbacks from project dates
-      const projStart = normalizeDateInput(project.startDate);
-      const projEnd = normalizeDateInput(project.endDate);
-
-      if (!effectiveStart && effectiveEnd) effectiveStart = effectiveEnd;
-      if (!effectiveEnd && effectiveStart) effectiveEnd = effectiveStart;
-      if (!effectiveStart && !effectiveEnd) {
-        effectiveStart = projStart || new Date().toISOString().slice(0, 10);
-        effectiveEnd = projEnd || effectiveStart;
-      }
-
-      // Ensure start <= end
-      if (effectiveStart > effectiveEnd) {
-        const tmp = effectiveStart;
-        effectiveStart = effectiveEnd;
-        effectiveEnd = tmp;
-      }
-
-      return {
-        ...t,
-        level: lvl,
-        isHeader,
-        displayProgress: progressInfo.progress,
-        effectiveStartDate: effectiveStart,
-        effectiveEndDate: effectiveEnd
-      };
-    });
-
-    // 2. Collect all valid dates to determine chart bounds
-    const allValidDates = taskDetails
-      .flatMap(t => [t.effectiveStartDate, t.effectiveEndDate])
-      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
-      .sort();
-
-    let minDateStr = allValidDates[0];
-    let maxDateStr = allValidDates[allValidDates.length - 1];
-
-    if (!minDateStr || !maxDateStr) {
-      const todayStr = new Date().toISOString().slice(0, 10);
-      minDateStr = normalizeDateInput(project.startDate) || todayStr;
-      maxDateStr = normalizeDateInput(project.endDate) || todayStr;
-    }
-
-    const minDate = new Date(minDateStr + "T00:00:00");
-    const maxDate = new Date(maxDateStr + "T00:00:00");
-
-    // Pad by 2 days on each side
-    minDate.setDate(minDate.getDate() - 1);
-    maxDate.setDate(maxDate.getDate() + 2);
-
-    // 3. Generate day array
-    const days: { date: Date; iso: string; dayName: string; dayNum: number; isToday: boolean; isWeekend: boolean }[] = [];
-    const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
-    const cur = new Date(minDate);
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const maxDayLimit = 730;
-    let dayCount = 0;
-
-    while (cur <= maxDate && dayCount < maxDayLimit) {
-      const iso = cur.toISOString().slice(0, 10);
-      days.push({
-        date: new Date(cur),
-        iso,
-        dayName: dayNames[cur.getDay()],
-        dayNum: cur.getDate(),
-        isToday: iso === todayStr,
-        isWeekend: cur.getDay() === 0 || cur.getDay() === 6
-      });
-      cur.setDate(cur.getDate() + 1);
-      dayCount++;
-    }
-
-    if (days.length === 0) {
-      return { tasks: [], days: [], monthGroups: [], todayIdx: -1 };
-    }
-
-    // 4. Group days by month
-    const monthGroups: { label: string; count: number }[] = [];
-    let lastMonth = '';
-    days.forEach(d => {
-      const monthKey = `Tháng ${d.date.getMonth() + 1}, ${d.date.getFullYear()}`;
-      if (monthKey !== lastMonth) {
-        monthGroups.push({ label: monthKey, count: 1 });
-        lastMonth = monthKey;
-      } else {
-        monthGroups[monthGroups.length - 1].count++;
-      }
-    });
-
-    // 5. Phase color palette
-    const phaseColors = [
-      { bg: '#0284c7', text: '#fff', light: '#e0f2fe', border: '#0369a1' },
-      { bg: '#d97706', text: '#fff', light: '#fef3c7', border: '#b45309' },
-      { bg: '#7c3aed', text: '#fff', light: '#ede9fe', border: '#6d28d9' },
-      { bg: '#059669', text: '#fff', light: '#d1fae5', border: '#047857' },
-      { bg: '#e11d48', text: '#fff', light: '#ffe4e6', border: '#be123c' },
-      { bg: '#4f46e5', text: '#fff', light: '#e0e7ff', border: '#4338ca' },
-    ];
-
-    const baseMs = new Date(days[0].iso + "T00:00:00").getTime();
-    const dayMs = 24 * 60 * 60 * 1000;
-
-    let phaseColorIdx = -1;
-    const tasks = taskDetails.map((t) => {
-      if (t.isHeader) {
-        phaseColorIdx = (phaseColorIdx + 1) % phaseColors.length;
-      }
-      const color = phaseColors[Math.max(0, phaseColorIdx)];
-
-      const startMs = new Date(t.effectiveStartDate + "T00:00:00").getTime();
-      const endMs = new Date(t.effectiveEndDate + "T00:00:00").getTime();
-
-      let startIdx = Math.round((startMs - baseMs) / dayMs);
-      let endIdx = Math.round((endMs - baseMs) / dayMs);
-
-      startIdx = Math.max(0, Math.min(days.length - 1, startIdx));
-      endIdx = Math.max(startIdx, Math.min(days.length - 1, endIdx));
-
-      return {
-        ...t,
-        startIdx,
-        endIdx,
-        color
-      };
-    });
-
-    const todayIdx = days.findIndex(d => d.isToday);
-    return { tasks, days, monthGroups, todayIdx };
-  };
-
-  const gantt = activeTab === "gantt" ? calculateGanttData() : { tasks: [], days: [], monthGroups: [], todayIdx: -1 };
-  const COL_W = 28; // px per day column
-
   return (
     <MainLayout>
       {/* Project Banner Header + Clean Underline Tabs */}
@@ -3970,14 +3820,14 @@ export default function ProjectDetailPage() {
           </button>
 
           <button
-            onClick={() => setActiveTab("gantt")}
+            onClick={() => setActiveTab("dashboard")}
             className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === "gantt"
+              activeTab === "dashboard"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
-            <span>Biểu đồ Gantt</span>
+            <span>Dashboard</span>
           </button>
 
           <button
@@ -6285,292 +6135,12 @@ export default function ProjectDetailPage() {
             </div>
           </div>
         )}
-        {/* TAB 2: GANTT CHART */}
-        {activeTab === "gantt" && (
-          <div className="space-y-4">
-            {/* Gantt Top Summary & Legend Bar */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
-                  <CalendarDays size={20} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                    <span>Biểu đồ tiến độ Gantt</span>
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
-                      {currentPlanName}
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Tự động đồng bộ theo kế hoạch: {gantt.tasks.length} hạng mục &bull; {gantt.days.length} ngày hiển thị
-                    {gantt.days.length > 0 && ` (${formatDate(gantt.days[0].iso)} → ${formatDate(gantt.days[gantt.days.length - 1].iso)})`}
-                  </p>
-                </div>
-              </div>
-
-              {/* Sub-Plan Switcher in Gantt */}
-              {project.subPlans && project.subPlans.length > 0 && (
-                <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs">
-                  <span className="text-slate-500 font-bold px-1.5">Kế hoạch:</span>
-                  <button
-                    type="button"
-                    onClick={() => setActivePlanId("main")}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
-                      resolvedPlanId === "main"
-                        ? "bg-white text-blue-700 shadow-xs ring-1 ring-blue-500/20"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    {project.mainPlanName || "M-Plan"} ({project.plan.length})
-                  </button>
-                  {project.subPlans.map(sp => (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      onClick={() => setActivePlanId(sp.id)}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
-                        resolvedPlanId === sp.id
-                          ? "bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-500/20"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {sp.name} ({sp.tasks?.length || 0})
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Legend & Quick Actions */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-3 px-3 py-1 bg-slate-50 rounded-xl border border-slate-200/60 text-[11px] text-slate-600 font-medium">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 inline-block" /> Phase
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" /> Main task
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-violet-500 inline-block" /> Sub task
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-violet-200 border border-violet-400 inline-block" /> Hôm nay
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleImportPlanClick}
-                  disabled={isImportingPlan}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer disabled:opacity-50"
-                  title="Nhập tệp kế hoạch từ Excel (.xlsx, .xls), CSV hoặc JSON"
-                >
-                  {isImportingPlan ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <Upload size={13} />
-                  )}
-                  <span>{isImportingPlan ? "Đang nhập..." : "Nhập kế hoạch"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleExportExcel(false)}
-                  disabled={isExportingPlan}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-50"
-                  title="Xuất kế hoạch ra tệp Excel (.xlsx)"
-                >
-                  <Download size={13} />
-                  <span>Xuất Excel</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Gantt Main Chart Box */}
-            <div className="bg-white rounded-2xl border border-slate-200/60 shadow-sm overflow-hidden">
-              {currentPlanTasks.length === 0 ? (
-                <div className="p-12 text-center bg-slate-50/50">
-                  <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-100 text-blue-500 flex items-center justify-center mx-auto mb-3">
-                    <CalendarDays size={28} />
-                  </div>
-                  <h4 className="text-base font-bold text-slate-800">Chưa có kế hoạch công việc</h4>
-                  <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                    Dự án này chưa có công việc nào. Bạn có thể nhập file Excel/CSV mẫu hoặc thêm công việc ở tab Kế hoạch.
-                  </p>
-                  <div className="mt-5 flex items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleImportPlanClick}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
-                    >
-                      <Upload size={14} />
-                      <span>Nhập file kế hoạch (Excel/CSV/JSON)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("plan")}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
-                    >
-                      <Plus size={14} />
-                      <span>Đến tab Kế hoạch</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <div style={{ minWidth: `${280 + 120 + gantt.days.length * COL_W}px` }}>
-
-                    {/* ===== HEADER ROW ===== */}
-                    <div className="flex border-b border-slate-200 bg-slate-50 select-none sticky top-0 z-10 shadow-xs">
-                      {/* Task name col */}
-                      <div className="shrink-0 border-r border-slate-200 bg-slate-100/90 flex items-center" style={{ width: 280 }}>
-                        <div className="px-3 py-2 text-[10px] font-extrabold text-slate-600 uppercase tracking-wider">
-                          Tên công việc / Hạng mục
-                        </div>
-                      </div>
-                      {/* Progress col */}
-                      <div className="shrink-0 border-r border-slate-200 bg-slate-100/90 flex items-center" style={{ width: 120 }}>
-                        <div className="px-3 py-2 text-[10px] font-extrabold text-slate-600 uppercase tracking-wider">
-                          Tiến độ
-                        </div>
-                      </div>
-                      {/* Day columns */}
-                      <div className="flex-1">
-                        {/* Month row */}
-                        <div className="flex border-b border-slate-200">
-                          {gantt.monthGroups.map((mg, i) => (
-                            <div key={i} className="border-r border-slate-200 last:border-0 text-center text-[10px] font-bold text-slate-700 py-1 bg-slate-50"
-                              style={{ width: mg.count * COL_W }}>
-                              {mg.label}
-                            </div>
-                          ))}
-                        </div>
-                        {/* Day number + name row */}
-                        <div className="flex">
-                          {gantt.days.map((d, i) => (
-                            <div key={i}
-                              className={`border-r border-slate-200 last:border-0 text-center flex flex-col items-center justify-center py-0.5 ${
-                                d.isToday ? 'bg-violet-100/90 ring-1 ring-violet-400 inset-0' : d.isWeekend ? 'bg-slate-100/60' : 'bg-slate-50'
-                              }`}
-                              style={{ width: COL_W, minWidth: COL_W }}>
-                              <span className={`text-[10px] font-bold ${ d.isToday ? 'text-violet-700' : 'text-slate-700' }`}>{d.dayNum}</span>
-                              <span className={`text-[9px] ${ d.isToday ? 'text-violet-600 font-bold' : d.isWeekend ? 'text-rose-500 font-medium' : 'text-slate-400'}`}>{d.dayName}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* ===== TASK ROWS ===== */}
-                    {gantt.tasks.map((task, idx) => {
-                      const isHeader = !!task.isHeader;
-                      const isPhase = task.level === 'Phase' || isHeader;
-                      const isMain = task.level === 'Main task';
-                      const isSub = task.level === 'Sub task';
-                      const isChild = task.level === 'Child task';
-                      const rowH = isPhase ? 42 : 36;
-                      const displayProgress = task.displayProgress ?? 0;
-
-                      return (
-                        <div key={task.id || idx}
-                          className={`flex border-b border-slate-100 group transition-colors ${
-                            isPhase ? 'bg-blue-50/50 hover:bg-blue-50/70 border-b-blue-200/60' : 'bg-white hover:bg-blue-50/20'
-                          }`}
-                          style={{ height: rowH }}
-                        >
-                          {/* Task Name Column with 4-Level Indentation */}
-                          <div className="shrink-0 border-r border-slate-200 flex items-center px-3 overflow-hidden" style={{ width: 280 }}>
-                            {isPhase ? (
-                              <div className="flex items-center gap-1.5 min-w-0 font-bold text-blue-950 text-xs">
-                                <span className="text-blue-600 font-black shrink-0 text-xs">&#x25C6;</span>
-                                <span className="truncate" title={task.title}>{task.title}</span>
-                              </div>
-                            ) : isMain ? (
-                              <div className="flex items-center gap-1.5 min-w-0 pl-3 font-semibold text-slate-800 text-[11px]">
-                                <span className="text-slate-400 shrink-0 text-[10px]">&#x25AA;</span>
-                                <span className="truncate" title={task.title}>{task.title}</span>
-                              </div>
-                            ) : isChild ? (
-                              <div className="flex items-center gap-1.5 min-w-0 pl-9 text-slate-650 text-[11px]">
-                                <span className="text-emerald-500 font-bold shrink-0 text-xs">&#x21B3;&#x21B3;</span>
-                                <span className="truncate" title={task.title}>{task.title}</span>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-1.5 min-w-0 pl-6 text-slate-600 text-[11px]">
-                                <span className="text-slate-400 shrink-0 text-xs">&#x21B3;</span>
-                                <span className="truncate" title={task.title}>{task.title}</span>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Progress Bar Column */}
-                          <div className="shrink-0 border-r border-slate-200 flex items-center px-2.5 gap-2" style={{ width: 120 }}>
-                            <span className={`text-[10px] font-bold w-7 text-right shrink-0 ${
-                              isPhase ? 'text-blue-900 font-black' : 'text-slate-700'
-                            }`}>{displayProgress}%</span>
-                            <div className="flex-1 relative h-2.5 rounded-full overflow-hidden bg-slate-100 border border-slate-200/60">
-                              <div 
-                                className={`absolute inset-y-0 left-0 rounded-full transition-all ${
-                                  displayProgress === 100 ? 'bg-emerald-500' : displayProgress > 0 ? 'bg-blue-600' : 'bg-slate-300'
-                                }`}
-                                style={{ width: `${displayProgress}%` }} 
-                              />
-                            </div>
-                          </div>
-
-                          {/* Gantt Day Grid + Bar */}
-                          <div 
-                            className="flex-1 relative flex items-center h-full overflow-hidden"
-                            style={{
-                              backgroundImage: 'linear-gradient(to right, #f1f5f9 1px, transparent 1px)',
-                              backgroundSize: `${COL_W}px 100%`
-                            }}
-                          >
-                            {/* Today column highlight */}
-                            {gantt.todayIdx !== undefined && gantt.todayIdx >= 0 && (
-                              <div 
-                                className="absolute inset-y-0 bg-violet-100/50 pointer-events-none border-x border-violet-200/40"
-                                style={{ left: gantt.todayIdx * COL_W, width: COL_W }}
-                              />
-                            )}
-
-                            {/* Gantt bar */}
-                            {task.startIdx >= 0 && task.endIdx >= task.startIdx && (
-                              <div
-                                className={`absolute flex items-center px-2 rounded-md text-[10px] font-semibold shadow-xs select-none cursor-pointer overflow-hidden transition-transform hover:scale-[1.01] hover:brightness-105 ${
-                                  isPhase ? 'ring-1 ring-black/15 font-bold' : ''
-                                }`}
-                                style={{
-                                  left: task.startIdx * COL_W + 2,
-                                  width: Math.max(COL_W - 4, (task.endIdx - task.startIdx + 1) * COL_W - 4),
-                                  height: isPhase ? 22 : 18,
-                                  backgroundColor: task.color.bg,
-                                  color: task.color.text,
-                                  opacity: isPhase ? 0.95 : 0.9
-                                }}
-                                title={`${task.title}\nThời gian: ${formatDate(task.effectiveStartDate)} → ${formatDate(task.effectiveEndDate)}\nTiến độ: ${displayProgress}%`}
-                              >
-                                {/* Inner Progress Fill Shading */}
-                                {displayProgress > 0 && (
-                                  <div
-                                    className="absolute inset-y-0 left-0 bg-black/25 pointer-events-none rounded-l-md transition-all"
-                                    style={{ width: `${displayProgress}%` }}
-                                  />
-                                )}
-                                <span className="truncate drop-shadow-xs relative z-10">{task.title}</span>
-                                <span className="ml-1 text-[9px] font-mono opacity-90 relative z-10 shrink-0 font-normal">
-                                  ({displayProgress}%)
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+        {/* TAB 2: PROJECT DASHBOARD */}
+        {activeTab === "dashboard" && (
+          <ProjectDashboardTab
+            project={project}
+            onNavigateTab={setActiveTab}
+          />
         )}
 
         {/* TAB 3: TRAO ĐỔI CÔNG VIỆC (CHAT) */}
