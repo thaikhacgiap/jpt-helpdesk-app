@@ -3680,137 +3680,149 @@ export default function ProjectDetailPage() {
 
   return (
     <MainLayout>
-      {/* Project Banner Header + Clean Underline Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200/70 shadow-2xs mb-4">
-        <div className="px-5 pt-4 pb-3">
-          {/* Top micro-row: Back icon + Code badge + Customer name */}
-          <div className="flex items-center gap-2.5 flex-wrap">
+      <div className={activeTab === "plan" ? "h-[calc(100vh-20px)] flex flex-col min-h-0" : ""}>
+      {/* Compact Project Banner Header + Clean Underline Tabs */}
+      <div
+        className={`bg-white rounded-xl border border-slate-200/70 shadow-2xs shrink-0 ${
+          activeTab === "plan" ? "mb-2" : "mb-3"
+        }`}
+      >
+        {/* Single-line Compact Title + Code + Customer + Controllers */}
+        <div className="px-3.5 py-2 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Link
               href="/projects"
-              className="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition shrink-0"
               title="Quay lại danh sách dự án"
             >
               <ArrowLeft size={15} />
             </Link>
-            <span className="text-[11px] font-mono font-bold text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-md">
+            <span className="text-[11px] font-mono font-bold text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-md shrink-0">
               {project.code}
             </span>
-            <span className="text-xs font-medium text-slate-500">
-              {project.customer || "Chưa chọn khách hàng"}
-            </span>
-          </div>
-
-          {/* Main Title Row + Stage / Status / More Menu */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mt-1.5">
-            <h1 className="text-xl font-extrabold text-slate-900 tracking-tight leading-snug" title={project.name}>
+            <h1
+              className="text-[15px] sm:text-base font-extrabold text-slate-900 tracking-tight leading-tight truncate"
+              title={project.name}
+            >
               {project.name}
             </h1>
-
-            {/* Right Controllers */}
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              {/* Giai đoạn Dropdown */}
-              <div className="relative inline-flex items-center">
-                <span className="pointer-events-none absolute left-3 text-xs font-medium text-slate-500">
-                  Giai đoạn:
+            {project.customer && (
+              <>
+                <span className="hidden xl:inline text-slate-300 shrink-0">·</span>
+                <span
+                  className="hidden xl:inline text-xs font-medium text-slate-500 truncate max-w-[260px]"
+                  title={project.customer}
+                >
+                  {project.customer}
                 </span>
-                <select
-                  value={project.stage || "Tiếp nhận"}
-                  onChange={(e) => handleStageChange(e.target.value as ProjectStage)}
-                  className="text-xs font-bold text-slate-800 bg-white border border-slate-200 hover:border-slate-300 rounded-lg pl-[70px] pr-7 py-1.5 outline-none appearance-none cursor-pointer transition shadow-3xs"
-                  title="Thay đổi giai đoạn dự án"
-                >
-                  {PROJECT_STAGE_OPTIONS.map((stg) => (
-                    <option key={stg} value={stg}>{stg}</option>
-                  ))}
-                </select>
-                <span className="pointer-events-none absolute right-2.5 text-[9px] text-slate-400">▾</span>
-              </div>
+              </>
+            )}
+          </div>
 
-              {/* Trạng thái Dropdown */}
-              <div className="relative inline-flex items-center">
-                <select
-                  value={project.status}
-                  onChange={(e) => handleStatusChange(e.target.value as Project["status"])}
-                  className={`text-xs font-bold pl-3 pr-7 py-1.5 border rounded-lg outline-none appearance-none cursor-pointer transition shadow-3xs ${getStatusBadgeClass(project.status)}`}
-                  title="Thay đổi trạng thái dự án"
-                >
-                  {PROJECT_STATUS_OPTIONS.map((opt) => {
-                    const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
-                    return (
-                      <option key={opt.value} value={opt.value} disabled={isDisabled} className="bg-white text-slate-800">
-                        {opt.label}{isDisabled ? " (Cần 100%)" : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-                <span className="pointer-events-none absolute right-2.5 text-[9px] opacity-70">▾</span>
-              </div>
+          {/* Right Controllers */}
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {/* Giai đoạn Dropdown */}
+            <div className="relative inline-flex items-center">
+              <span className="pointer-events-none absolute left-2.5 text-[11px] font-medium text-slate-500">
+                Giai đoạn:
+              </span>
+              <select
+                value={project.stage || "Tiếp nhận"}
+                onChange={(e) => handleStageChange(e.target.value as ProjectStage)}
+                className="text-[11px] font-bold text-slate-800 bg-white border border-slate-200 hover:border-slate-300 rounded-lg pl-[64px] pr-6 py-1 outline-none appearance-none cursor-pointer transition shadow-3xs"
+                title="Thay đổi giai đoạn dự án"
+              >
+                {PROJECT_STAGE_OPTIONS.map((stg) => (
+                  <option key={stg} value={stg}>{stg}</option>
+                ))}
+              </select>
+              <span className="pointer-events-none absolute right-2 text-[9px] text-slate-400">▾</span>
+            </div>
 
-              {/* Overflow Menu (...) */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setIsHeaderMenuOpen(prev => !prev)}
-                  className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center transition cursor-pointer shadow-3xs"
-                  title="Tùy chọn khác"
-                >
-                  <MoreHorizontal size={16} />
-                </button>
-                {isHeaderMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
+            {/* Trạng thái Dropdown */}
+            <div className="relative inline-flex items-center">
+              <select
+                value={project.status}
+                onChange={(e) => handleStatusChange(e.target.value as Project["status"])}
+                className={`text-[11px] font-bold pl-2.5 pr-6 py-1 border rounded-lg outline-none appearance-none cursor-pointer transition shadow-3xs ${getStatusBadgeClass(project.status)}`}
+                title="Thay đổi trạng thái dự án"
+              >
+                {PROJECT_STATUS_OPTIONS.map((opt) => {
+                  const isDisabled = opt.value === "Hoàn thành" && (project.progress || 0) < 100;
+                  return (
+                    <option key={opt.value} value={opt.value} disabled={isDisabled} className="bg-white text-slate-800">
+                      {opt.label}{isDisabled ? " (Cần 100%)" : ""}
+                    </option>
+                  );
+                })}
+              </select>
+              <span className="pointer-events-none absolute right-2 text-[9px] opacity-70">▾</span>
+            </div>
+
+            {/* Overflow Menu (...) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsHeaderMenuOpen(prev => !prev)}
+                className="w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center transition cursor-pointer shadow-3xs"
+                title="Tùy chọn khác"
+              >
+                <MoreHorizontal size={15} />
+              </button>
+              {isHeaderMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setIsHeaderMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-50 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        handleStartEditDesc();
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2 cursor-pointer"
+                    >
+                      <Edit size={13} className="text-blue-600" />
+                      <span>Sửa thông tin dự án</span>
+                    </button>
+                    <Link
+                      href="/projects"
                       onClick={() => setIsHeaderMenuOpen(false)}
-                    />
-                    <div className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-50 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsHeaderMenuOpen(false);
-                          handleStartEditDesc();
-                        }}
-                        className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2 cursor-pointer"
-                      >
-                        <Edit size={13} className="text-blue-600" />
-                        <span>Sửa thông tin dự án</span>
-                      </button>
-                      <Link
-                        href="/projects"
-                        onClick={() => setIsHeaderMenuOpen(false)}
-                        className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2"
-                      >
-                        <ArrowLeft size={13} className="text-slate-400" />
-                        <span>Danh sách dự án</span>
-                      </Link>
-                      {canDeleteProject && (
-                        <>
-                          <div className="my-1 border-t border-slate-100" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsHeaderMenuOpen(false);
-                              handleDeleteProject();
-                            }}
-                            className="w-full px-3.5 py-2 text-left text-red-600 hover:bg-red-50 font-semibold flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 size={13} />
-                            <span>Xóa dự án</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
+                      className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2"
+                    >
+                      <ArrowLeft size={13} className="text-slate-400" />
+                      <span>Danh sách dự án</span>
+                    </Link>
+                    {canDeleteProject && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsHeaderMenuOpen(false);
+                            handleDeleteProject();
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-red-600 hover:bg-red-50 font-semibold flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                          <span>Xóa dự án</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Clean Underline Tabs Navigation */}
-        <div className="flex items-center gap-1 border-t border-slate-100 px-5 overflow-x-auto scrollbar-none">
+        {/* Clean Compact Underline Tabs Navigation */}
+        <div className="flex items-center gap-1 border-t border-slate-100 px-3.5 overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab("overview")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "overview"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3821,14 +3833,14 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("plan")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "plan"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
             }`}
           >
             <span>Kế hoạch</span>
-            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
               activeTab === "plan" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
             }`}>
               {project.plan.length + (project.subPlans?.reduce((sum, sp) => sum + (sp.tasks?.length || 0), 0) || 0)}
@@ -3837,7 +3849,7 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("dashboard")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "dashboard"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3848,7 +3860,7 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("timeline")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "timeline"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3856,7 +3868,7 @@ export default function ProjectDetailPage() {
           >
             <span>Trao đổi</span>
             {(project.chatMessages || []).length > 0 && (
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
                 activeTab === "timeline" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
               }`}>
                 {(project.chatMessages || []).length}
@@ -3866,7 +3878,7 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("document")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "document"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3874,7 +3886,7 @@ export default function ProjectDetailPage() {
           >
             <span>Tài liệu</span>
             {project.documents.length > 0 && (
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
                 activeTab === "document" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
               }`}>
                 {project.documents.length}
@@ -3884,7 +3896,7 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("meetings")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "meetings"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3892,7 +3904,7 @@ export default function ProjectDetailPage() {
           >
             <span>Họp dự án</span>
             {(project.meetings?.length || 0) > 0 && (
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
                 activeTab === "meetings" ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-600"
               }`}>
                 {project.meetings?.length}
@@ -3902,7 +3914,7 @@ export default function ProjectDetailPage() {
 
           <button
             onClick={() => setActiveTab("report")}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === "report"
                 ? "border-blue-600 text-blue-600 font-bold"
                 : "border-transparent text-slate-500 hover:text-slate-800"
@@ -3914,7 +3926,7 @@ export default function ProjectDetailPage() {
       </div>
 
       {/* Tabs Content */}
-      <div className="space-y-6">
+      <div className={activeTab === "plan" ? "flex-1 min-h-0 flex flex-col" : "space-y-6"}>
 
         {/* TAB 0: OVERVIEW */}
         {activeTab === "overview" && (() => {
@@ -4368,22 +4380,22 @@ export default function ProjectDetailPage() {
         {/* TAB 1: PLAN */}
         {activeTab === "plan" && (
           <div
-            className={`bg-white overflow-hidden ${
+            className={`bg-white overflow-hidden flex flex-col ${
               isPlanFullscreen
-                ? "fixed inset-0 z-40 h-screen w-screen rounded-none border-0 flex flex-col"
-                : "rounded-2xl border border-slate-200/60 shadow-sm"
+                ? "fixed inset-0 z-40 h-screen w-screen rounded-none border-0"
+                : "flex-1 min-h-0 rounded-xl border border-slate-200/70 shadow-xs"
             }`}
           >
-            {/* Unified Single-Line Toolbar Header */}
-            <div className="shrink-0 px-5 py-2.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-3 flex-wrap">
+            {/* Unified Compact Single-Line Toolbar Header */}
+            <div className="shrink-0 px-3 py-1.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2 flex-wrap">
               {/* Left: Sub-Plan Switcher Pills */}
-              <div className="flex items-center gap-1.5 p-1 bg-slate-200/60 rounded-xl border border-slate-300/50 flex-wrap">
+              <div className="flex items-center gap-1 p-0.5 bg-slate-200/60 rounded-lg border border-slate-300/50 flex-wrap">
                 {/* M-Plan Pill */}
                 <div className="flex items-center group">
                   <button
                     type="button"
                     onClick={() => setActivePlanId("main")}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
                       resolvedPlanId === "main"
                         ? "bg-white text-blue-700 shadow-xs ring-1 ring-blue-500/20"
                         : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
@@ -4401,7 +4413,7 @@ export default function ProjectDetailPage() {
                       e.stopPropagation();
                       handleOpenRenamePlan("main", project.mainPlanName || "M-Plan");
                     }}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-blue-600 transition cursor-pointer"
+                    className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-blue-600 transition cursor-pointer"
                     title="Đổi tên Main Plan"
                   >
                     <Edit size={11} />
@@ -4416,7 +4428,7 @@ export default function ProjectDetailPage() {
                       <button
                         type="button"
                         onClick={() => setActivePlanId(sp.id)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
                           isActive
                             ? "bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-500/20"
                             : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
@@ -4434,7 +4446,7 @@ export default function ProjectDetailPage() {
                           e.stopPropagation();
                           handleOpenRenamePlan(sp.id, sp.name);
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-indigo-600 transition cursor-pointer"
+                        className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-indigo-600 transition cursor-pointer"
                         title="Đổi tên Sub-Plan"
                       >
                         <Edit size={11} />
@@ -4445,7 +4457,7 @@ export default function ProjectDetailPage() {
                           e.stopPropagation();
                           handleDeleteSubPlan(sp.id);
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-600 transition cursor-pointer"
+                        className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-red-600 transition cursor-pointer"
                         title="Xóa Sub-Plan"
                       >
                         <Trash2 size={11} />
@@ -4458,7 +4470,7 @@ export default function ProjectDetailPage() {
                 <button
                   type="button"
                   onClick={handleOpenAddSubPlan}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-blue-600 hover:text-blue-800 hover:bg-white/70 rounded-lg transition cursor-pointer"
+                  className="flex items-center gap-1 px-2 py-1 text-xs font-bold text-blue-600 hover:text-blue-800 hover:bg-white/70 rounded-md transition cursor-pointer"
                   title="Tạo Sub-Plan mới cho dự án"
                 >
                   <Plus size={12} />
@@ -4468,12 +4480,12 @@ export default function ProjectDetailPage() {
 
               {/* Right: Action Buttons */}
               {isEditingPlan ? (
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <div className="relative">
                     <button
                       type="button"
                       onClick={() => setIsTaskDropdownOpen(!isTaskDropdownOpen)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer shadow-xs"
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer shadow-xs"
                       title="Thêm công việc mới vào kế hoạch (chọn Phase, Main task hoặc Sub task)"
                     >
                       <Plus size={13} />
@@ -4484,20 +4496,20 @@ export default function ProjectDetailPage() {
                   </div>
                   <button
                     onClick={handleSavePlanEdits}
-                    className="px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer shadow-sm shadow-green-200"
+                    className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer shadow-sm shadow-green-200"
                   >
                     Lưu kế hoạch
                   </button>
                   <button
                     onClick={handleCancelPlanEdits}
-                    className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer"
+                    className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition cursor-pointer"
                   >
                     Hủy
                   </button>
                   <button
                     type="button"
                     onClick={togglePlanFullscreen}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       isPlanFullscreen
                         ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-sm"
                         : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
@@ -4509,7 +4521,7 @@ export default function ProjectDetailPage() {
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {/* Bảng màu 5 màu nhạt để highlight dòng đang chọn */}
                   {(() => {
                     const selectedKeys = getSelectedRowKeys();
@@ -4528,7 +4540,7 @@ export default function ProjectDetailPage() {
 
                     return (
                       <div
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                        className="flex items-center gap-1.5 px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg"
                         title={
                           hasSelection
                             ? `Tô màu highlight cho ${selectedRows.length} dòng đang chọn (giữ Ctrl/Shift để chọn nhiều dòng)`
@@ -4578,21 +4590,21 @@ export default function ProjectDetailPage() {
                   <button
                     type="button"
                     onClick={() => setIsMoveMode(!isMoveMode)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       isMoveMode
                         ? "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700 shadow-sm ring-2 ring-indigo-200"
                         : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
                     }`}
                     title={isMoveMode ? "Thoát chế độ di chuyển hàng" : "Bật chế độ di chuyển hàng (kéo thả hoặc nhập số hàng)"}
                   >
-                    <ArrowUpDown size={14} className={isMoveMode ? "text-white" : "text-slate-600"} />
+                    <ArrowUpDown size={13} className={isMoveMode ? "text-white" : "text-slate-600"} />
                     <span>{isMoveMode ? "Xong di chuyển" : "Di chuyển"}</span>
                   </button>
                   <div className="relative">
                     <button
                       type="button"
                       onClick={() => setIsTaskDropdownOpen(!isTaskDropdownOpen)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition cursor-pointer shadow-xs"
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer shadow-xs"
                       title="Thêm công việc mới vào kế hoạch (chọn Phase, Main task hoặc Sub task)"
                     >
                       <Plus size={13} />
@@ -4605,7 +4617,7 @@ export default function ProjectDetailPage() {
                   <button
                     onClick={handleImportPlanClick}
                     disabled={isImportingPlan}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                    className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                     title="Nhập tệp kế hoạch từ Excel (.xlsx, .xls), CSV (.csv) hoặc JSON"
                   >
                     {isImportingPlan ? (
@@ -4621,7 +4633,7 @@ export default function ProjectDetailPage() {
                     <button
                       onClick={() => setIsExportDropdownOpen(!isExportDropdownOpen)}
                       disabled={isExportingPlan}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                       title="Xuất kế hoạch ra Excel, CSV hoặc tải File mẫu"
                     >
                       {isExportingPlan ? (
@@ -4718,7 +4730,7 @@ export default function ProjectDetailPage() {
                           setLockedColKey(selectedColKey);
                         }
                       }}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border shadow-2xs ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer border shadow-2xs ${
                         lockedColKey === selectedColKey
                           ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-amber-200"
                           : "bg-white hover:bg-slate-50 text-slate-700 border-slate-300 hover:border-blue-500"
@@ -4747,7 +4759,7 @@ export default function ProjectDetailPage() {
                     <button
                       type="button"
                       onClick={handleResetColumnWidths}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 rounded-xl text-xs font-bold transition cursor-pointer shadow-2xs"
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 rounded-lg text-xs font-bold transition cursor-pointer shadow-2xs"
                       title="Đặt lại tất cả các cột về độ rộng mặc định ban đầu"
                     >
                       <RotateCcw size={12} className="text-slate-500" />
@@ -4759,7 +4771,7 @@ export default function ProjectDetailPage() {
                   <button
                     type="button"
                     onClick={togglePlanFullscreen}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       isPlanFullscreen
                         ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-sm"
                         : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-250"
@@ -4804,7 +4816,7 @@ export default function ProjectDetailPage() {
             )}
 
             {/* Plan Spreadsheet Table Container with Sticky Header & Scrollable Body */}
-            <div className={`overflow-x-auto overflow-y-auto ${isPlanFullscreen ? "flex-1 min-h-0" : "h-[calc(100vh-275px)] min-h-[420px]"} relative bg-white scrollbar-thin`}>
+            <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 relative bg-white scrollbar-thin">
               <table 
                 style={{ minWidth: `${totalTableWidth}px`, width: "max-content", tableLayout: "fixed" }} 
                 className="w-full text-left border-separate border-spacing-0 text-xs border-l border-slate-200"
@@ -6818,6 +6830,7 @@ export default function ProjectDetailPage() {
           />
         )}
 
+      </div>
       </div>
 
       {/* Task Modal Popup Dialog */}
