@@ -47,6 +47,7 @@ export async function fetchAllAvailableRequests(forceRefresh: boolean = false): 
       const options: RequestOption[] = [];
       const seenCodes = new Set<string>();
       const assignedMap = new Map<string, string>();
+      const existingTicketIds = new Set<string>();
 
       // 1. Fetch all main tickets (TK-%) to find which requests have already been assigned to a ticket
       try {
@@ -57,6 +58,8 @@ export async function fetchAllAvailableRequests(forceRefresh: boolean = false): 
 
         if (!tkError && mainTickets) {
           mainTickets.forEach((tk) => {
+            if (tk.ticket_id) existingTicketIds.add(tk.ticket_id.toUpperCase().trim());
+            if (tk.id) existingTicketIds.add(String(tk.id).toUpperCase().trim());
             const rc = (tk.request_code || (tk.request_id && /^(CR|TH|SR|TR|YC)-/i.test(tk.request_id) ? tk.request_id.replace(/^TH-/, "CR-") : "") || "").trim();
             
             let fromRemark = "";
@@ -104,10 +107,13 @@ export async function fetchAllAvailableRequests(forceRefresh: boolean = false): 
 
             if (codeUpper.startsWith("TR-") || rawUpper.startsWith("TR-")) return;
 
-            // Also check if request's document_link points to a ticket (TK-)
-            if (t.document_link && t.document_link.startsWith("TK-")) {
-              assignedMap.set(codeUpper, t.document_link);
-              assignedMap.set(rawUpper, t.document_link);
+            // Also check if request's document_link points to an EXISTING ticket (TK-)
+            if (t.document_link && t.document_link.toUpperCase().trim().startsWith("TK-")) {
+              const docUpper = t.document_link.toUpperCase().trim();
+              if (existingTicketIds.has(docUpper)) {
+                assignedMap.set(codeUpper, t.document_link.trim());
+                assignedMap.set(rawUpper, t.document_link.trim());
+              }
             }
 
             const assignedTicketId = assignedMap.get(codeUpper) || assignedMap.get(rawUpper);

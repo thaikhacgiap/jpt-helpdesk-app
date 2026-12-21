@@ -132,6 +132,12 @@ export default function RequestsPage() {
   const [typeFilter, setTypeFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
 
+  // Highlight selected row across wide horizontal tables
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
+  const toggleSelectRow = (rowKey: string) => {
+    setSelectedRowId((prev) => (prev === rowKey ? null : rowKey));
+  };
+
   // Helper to find linked ticket and resolve synchronized data (Request Time, Status, Complete Time)
   const findLinkedTicket = (t: ServiceTicket) => {
     if (!customerTickets || customerTickets.length === 0) return null;
@@ -165,13 +171,20 @@ export default function RequestsPage() {
     const linked = findLinkedTicket(t);
     const requestTime = linked?.request_time || (linked as any)?.requestTime || null;
     // Trạng thái của yêu cầu bắt buộc lấy theo trạng thái của ticket liên kết.
-    // Nếu chưa có ticket thì yêu cầu luôn ở trạng thái "New" (Chờ tiếp nhận).
-    let rawStatus = linked ? (linked.tt_status || "New") : (t.tt_status || "New");
+    // Nếu ticket liên kết đã bị xóa (document_link trỏ tới TK- không còn tồn tại), trả về "New" và bỏ liên kết.
+    const hasOrphanedTicketLink = !linked && Boolean(t.document_link && t.document_link.trim().toUpperCase().startsWith("TK-"));
+    let rawStatus = linked
+      ? (linked.tt_status || "New")
+      : hasOrphanedTicketLink
+      ? "New"
+      : (t.tt_status || "New");
     if (rawStatus.toLowerCase() === "resolved") rawStatus = "Completed";
     if (rawStatus.toLowerCase() === "in progress") rawStatus = "In progress";
     const status = rawStatus;
-    const completeTime = (linked as any)?.tt_close_time || (linked as any)?.close_time || linked?.end_time || t.end_time || null;
-    const linkedCode = linked ? linked.ticket_id : (t.document_link && t.document_link.startsWith("TK-") ? t.document_link : null);
+    const completeTime = linked
+      ? ((linked as any)?.tt_close_time || (linked as any)?.close_time || linked?.end_time || null)
+      : (hasOrphanedTicketLink ? null : (t.end_time || null));
+    const linkedCode = linked ? linked.ticket_id : null;
 
     return { linked, requestTime, status, completeTime, linkedCode };
   };
@@ -789,8 +802,10 @@ export default function RequestsPage() {
           
           const isSRorTR = ticketId.startsWith("SR-") || ticketId.startsWith("TR-");
           const isPortal = ticketId.startsWith("TH-") || ticketId.startsWith("CR-");
+          const isTK = ticketId.startsWith("TK-");
+          const isDeleteEvent = payload.eventType === "DELETE";
 
-          if (!isSRorTR && !isPortal) return;
+          if (!isSRorTR && !isPortal && !isTK && !isDeleteEvent) return;
 
           invalidateCache("requests");
           invalidateCache("portal_tickets");
@@ -798,9 +813,23 @@ export default function RequestsPage() {
           invalidateCache("sidebar");
           invalidateCache("dashboard");
 
+          // On DELETE, Postgres may only send primary key `id` (without `ticket_id`), so clean both states
+          if (isDeleteEvent) {
+            const delId = oldTicket?.id;
+            const delCode = oldTicket?.ticket_id;
+            if (isSRorTR) {
+              if (delId) addDeletedRequestId(delId);
+              if (delCode) addDeletedRequestId(delCode);
+            }
+            if (delId || delCode) {
+              setRequests((prev) => prev.filter((r) => r.id !== delId && (!delCode || r.code !== delCode)));
+              setCustomerTickets((prev) => prev.filter((t) => t.id !== delId && (!delCode || t.ticket_id !== delCode)));
+            }
+            return;
+          }
+
           // 1. Handle Service Requests (SR-) and Task Requests (TR-)
           if (isSRorTR) {
-            const deletedIds = getDeletedRequestIds();
             if (payload.eventType === "INSERT") {
               if (newTicket) {
                 const reqItem = ticketRowToRequest(newTicket);
@@ -818,25 +847,22 @@ export default function RequestsPage() {
                   prev.map((r) => (r.id === reqItem.id || r.code === reqItem.code ? reqItem : r))
                 );
               }
-            } else if (payload.eventType === "DELETE") {
-              const delId = oldTicket?.id;
-              const delCode = oldTicket?.ticket_id;
-              if (delId) addDeletedRequestId(delId);
-              if (delCode) addDeletedRequestId(delCode);
-              setRequests((prev) => prev.filter((r) => r.id !== delId && r.code !== delCode));
             }
             return;
           }
 
-          // 2. Handle Customer Portal tickets (TH- or CR-)
+          // 2. Handle Customer Portal tickets (TH-/CR-) & linked Trouble Tickets (TK-)
           if (payload.eventType === "INSERT") {
-            setCustomerTickets((prev) => [newTicket, ...prev]);
+            setCustomerTickets((prev) => {
+              if (prev.some((t) => t.id === newTicket.id)) {
+                return prev.map((t) => (t.id === newTicket.id ? { ...t, ...newTicket } : t));
+              }
+              return [newTicket, ...prev];
+            });
           } else if (payload.eventType === "UPDATE") {
             setCustomerTickets((prev) =>
               prev.map((t) => (t.id === newTicket.id ? { ...t, ...newTicket } : t))
             );
-          } else if (payload.eventType === "DELETE") {
-            setCustomerTickets((prev) => prev.filter((t) => t.id !== oldTicket.id));
           }
         }
       )
@@ -1621,13 +1647,30 @@ export default function RequestsPage() {
                   const contractInfo = getContractInfo(t.remark);
                   const { linked, requestTime, status, completeTime, linkedCode } = getRequestLinkedData(t);
                   const hasLinkedTicket = Boolean(linkedCode);
+                  const rowKey = `cr:${t.id}`;
+                  const isRowSelected = selectedRowId === rowKey;
 
                   return (
-                    <tr key={t.id} className="hover:bg-blue-50/20 transition text-sm font-normal">
+                    <tr
+                      key={t.id}
+                      onClick={() => toggleSelectRow(rowKey)}
+                      className={`transition text-sm font-normal cursor-pointer ${
+                        isRowSelected
+                          ? "bg-sky-100/90 hover:bg-sky-100 ring-1 ring-inset ring-sky-400/70"
+                          : "hover:bg-blue-50/35"
+                      }`}
+                    >
                       {/* Mã yêu cầu */}
-                      <td className="px-4 py-1 text-blue-600 font-mono text-sm whitespace-nowrap font-normal">
+                      <td
+                        className={`px-4 py-1 text-blue-600 font-mono text-sm whitespace-nowrap font-normal ${
+                          isRowSelected ? "shadow-[inset_4px_0_0_0_#0284c7]" : ""
+                        }`}
+                      >
                         <span
-                          onClick={() => handleCustomerEditOpen(t)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCustomerEditOpen(t);
+                          }}
                           className="cursor-pointer hover:underline text-blue-600 font-normal"
                         >
                           {t.ticket_id.replace(/^TH-/, "CR-")}
@@ -1714,7 +1757,10 @@ export default function RequestsPage() {
                       <td className="px-4 py-1 whitespace-nowrap font-mono text-sm font-normal">
                         {hasLinkedTicket ? (
                           <span
-                            onClick={() => { router.push(`/tickets?search=${linkedCode}`); }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              router.push(`/tickets?search=${linkedCode}`);
+                            }}
                             className="px-2.5 py-0.5 bg-green-50 text-green-700 border border-green-200/50 rounded-full text-xs font-normal cursor-pointer hover:bg-green-100 transition"
                             title="Bấm để xem chi tiết ticket"
                           >
@@ -1726,7 +1772,10 @@ export default function RequestsPage() {
                       </td>
 
                       {/* Thao tác */}
-                      <td className="px-4 py-1 text-center whitespace-nowrap">
+                      <td
+                        className="px-4 py-1 text-center whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <div className="flex items-center justify-center gap-1.5">
                           {!hasLinkedTicket ? (
                             <button
@@ -1838,11 +1887,29 @@ export default function RequestsPage() {
                   </td>
                 </tr>
               ) : (
-                list.map((req) => (
-                  <tr key={req.id} className="hover:bg-slate-50/50 transition text-sm font-normal whitespace-nowrap h-10">
-                    <td className="px-6 py-1 text-blue-600 font-mono text-sm font-normal whitespace-nowrap">
+                list.map((req) => {
+                  const rowKey = `req:${req.id}`;
+                  const isRowSelected = selectedRowId === rowKey;
+                  return (
+                  <tr
+                    key={req.id}
+                    onClick={() => toggleSelectRow(rowKey)}
+                    className={`transition text-sm font-normal whitespace-nowrap h-10 cursor-pointer ${
+                      isRowSelected
+                        ? "bg-sky-100/90 hover:bg-sky-100 ring-1 ring-inset ring-sky-400/70"
+                        : "hover:bg-slate-50/70"
+                    }`}
+                  >
+                    <td
+                      className={`px-6 py-1 text-blue-600 font-mono text-sm font-normal whitespace-nowrap ${
+                        isRowSelected ? "shadow-[inset_4px_0_0_0_#0284c7]" : ""
+                      }`}
+                    >
                       <span
-                        onClick={() => handleEditOpen(req)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleEditOpen(req);
+                        }}
                         className="cursor-pointer hover:underline text-blue-600 font-normal whitespace-nowrap"
                       >
                         {req.code}
@@ -1893,7 +1960,20 @@ export default function RequestsPage() {
                     <td className="px-4 py-1 text-left whitespace-nowrap">
                       {(() => {
                         const cat = formatTaskCategory(req.taskCategory, req.type);
-                        const linkedCode = req.taskRefCode || (req.projectId ? `PRJ-${req.projectId}` : "") || (req.soKy ? `Kỳ ${req.soKy}` : "");
+                        let rawRef = req.taskRefCode || "";
+                        // Verify TK- reference still exists (hide deleted tickets)
+                        if (
+                          rawRef &&
+                          rawRef.trim().toUpperCase().startsWith("TK-") &&
+                          customerTickets.length > 0
+                        ) {
+                          const refUpper = rawRef.trim().toUpperCase();
+                          const stillExists = customerTickets.some(
+                            (tk) => (tk.ticket_id || "").toUpperCase() === refUpper
+                          );
+                          if (!stillExists) rawRef = "";
+                        }
+                        const linkedCode = rawRef || (req.projectId ? `PRJ-${req.projectId}` : "") || (req.soKy ? `Kỳ ${req.soKy}` : "");
                         if (!linkedCode) return <span className="text-slate-300 italic">—</span>;
                         
                         const badgeStyle = cat === "Ticket" 
@@ -1979,7 +2059,10 @@ export default function RequestsPage() {
                     </td>
 
                     {/* Thao tác */}
-                    <td className="px-4 py-1 text-center whitespace-nowrap">
+                    <td
+                      className="px-4 py-1 text-center whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <div className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
                         {isPending && (
                           <button
@@ -2010,7 +2093,8 @@ export default function RequestsPage() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

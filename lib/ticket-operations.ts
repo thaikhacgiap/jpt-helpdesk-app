@@ -919,12 +919,55 @@ export async function deleteTicket(idOrTicketId: string): Promise<{ success: boo
       return { success: false, error: error.message }
     }
 
+    // Clear stale references on any linked Customer/Service/Task requests pointing to this deleted ticket
+    try {
+      if (targetTicketId && targetTicketId.toUpperCase().startsWith('TK-')) {
+        const { data: linkedRows } = await supabase
+          .from('tickets')
+          .select('id, ticket_id, document_link, request_code')
+          .or(`document_link.eq.${targetTicketId},document_link.eq.${targetId},request_code.eq.${targetTicketId}`)
+
+        if (Array.isArray(linkedRows) && linkedRows.length > 0) {
+          const crIds = linkedRows
+            .filter((r: any) => {
+              const code = String(r.ticket_id || '').toUpperCase()
+              return code.startsWith('CR-') || code.startsWith('TH-')
+            })
+            .map((r: any) => r.id)
+
+          const srTrIds = linkedRows
+            .filter((r: any) => {
+              const code = String(r.ticket_id || '').toUpperCase()
+              return code.startsWith('SR-') || code.startsWith('TR-')
+            })
+            .map((r: any) => r.id)
+
+          if (crIds.length > 0) {
+            await supabase
+              .from('tickets')
+              .update({ document_link: null, tt_status: 'New' })
+              .in('id', crIds)
+          }
+
+          if (srTrIds.length > 0) {
+            await supabase
+              .from('tickets')
+              .update({ request_code: null })
+              .in('id', srTrIds)
+          }
+        }
+      }
+    } catch (unlinkErr) {
+      console.warn('Warning cleaning up deleted ticket references:', unlinkErr)
+    }
+
     invalidateCache('tickets')
     invalidateCache('requests')
     invalidateCache('dashboard')
     invalidateCache('sidebar')
     invalidateCache('portal_tickets')
     invalidateCache('maintenance')
+    invalidateCache('mywork')
     return { success: true }
   } catch (error) {
     console.error('Error deleting ticket:', error)
