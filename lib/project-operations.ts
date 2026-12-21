@@ -1389,7 +1389,11 @@ export function getStoredProjects(): Project[] {
 
 export function setStoredProjects(projects: Project[]) {
   if (!isClient()) return;
-  localStorage.setItem('jpt_projects', JSON.stringify(projects));
+  try {
+    localStorage.setItem('jpt_projects', JSON.stringify(projects));
+  } catch (err) {
+    console.warn("setStoredProjects localStorage quota warning:", err);
+  }
 }
 
 // Helper to normalize date strings (YYYY-MM-DD, DD/MM/YYYY, ISO) into YYYY-MM-DD

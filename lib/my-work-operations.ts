@@ -4,9 +4,10 @@ import { UserSession } from "./auth-operations";
 import { NhanSu } from "./nhan-su-operations";
 import {
   fetchProjects,
+  fromDbProject,
   Project,
   ProjectTask,
-  updateSpecificPlanTasksAsync,
+  saveProjectToSupabase,
 } from "./project-operations";
 import { addTicketUpdate, safeTicketUpdate } from "./ticket-operations";
 
@@ -91,10 +92,33 @@ export interface MyWorkBundle {
 function normalizeToken(raw?: string | null): string {
   return String(raw || "")
     .toLowerCase()
+    .replace(/đ/g, "d")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function addVietnameseNameVariants(fullName: string | undefined | null, add: (v?: string | null) => void) {
+  const norm = normalizeToken(fullName);
+  if (!norm) return;
+  add(norm);
+  const words = norm.split(" ").filter(Boolean);
+  if (words.length >= 2) {
+    const given = words[words.length - 1];
+    const family = words[0];
+    const prefixInitials = words.slice(0, -1).map((w) => w[0]).join("");
+    // Standard Vietnamese corporate handles: e.g. "Hoàng Minh Tuấn" -> "tuan.hm", "hm.tuan", "tuan.hoang"
+    add(`${given}.${prefixInitials}`);
+    add(`${prefixInitials}.${given}`);
+    add(`${given}.${family}`);
+    add(`${family}.${given}`);
+    if (words.length >= 3) {
+      // Also last 2 words handle e.g. "Nguyễn Năng Thành Trung" -> "trung.nnt", "trung.nt"
+      const shortInitials = `${words[0][0]}${words[words.length - 2][0]}`;
+      add(`${given}.${shortInitials}`);
+    }
+  }
 }
 
 export function buildIdentityTokens(
@@ -106,13 +130,13 @@ export function buildIdentityTokens(
     const norm = normalizeToken(val);
     if (!norm) return;
     tokens.add(norm);
-    // Strip common JPT prefix e.g. "jpt tuan.hm" -> "tuan.hm"
+    // Strip common prefixes e.g. "jpt tuan.hm" -> "tuan.hm"
     if (norm.startsWith("jpt ")) {
       tokens.add(norm.slice(4).trim());
     }
   };
 
-  add(target.name);
+  addVietnameseNameVariants(target.name, add);
   add(target.maNhanSu);
 
   const email = (target.email || "").toLowerCase().trim();
@@ -121,7 +145,6 @@ export function buildIdentityTokens(
     const localPart = email.split("@")[0];
     if (localPart) {
       add(localPart);
-      // Also support reversed dot handle e.g. "giap.thai" <-> "thai.giap"
       if (localPart.includes(".")) {
         const parts = localPart.split(".").filter(Boolean);
         if (parts.length === 2) {
@@ -139,13 +162,19 @@ export function buildIdentityTokens(
   });
 
   if (matchNs) {
-    add(matchNs.ten_nhan_su);
+    addVietnameseNameVariants(matchNs.ten_nhan_su, add);
     add(matchNs.ma_nhan_su);
     if (matchNs.email) {
       const nsEmail = matchNs.email.toLowerCase().trim();
       tokens.add(nsEmail);
       const lp = nsEmail.split("@")[0];
-      if (lp) add(lp);
+      if (lp) {
+        add(lp);
+        if (lp.includes(".")) {
+          const parts = lp.split(".").filter(Boolean);
+          if (parts.length === 2) add(`${parts[1]}.${parts[0]}`);
+        }
+      }
     }
   }
 
@@ -159,13 +188,13 @@ export function matchesAssigneeString(
   if (!rawAssignee || tokens.size === 0) return false;
   const list = Array.isArray(rawAssignee)
     ? rawAssignee
-    : String(rawAssignee).split(/[,;\n/]+/);
+    : String(rawAssignee).split(/[,;\n/&+]+/);
 
   for (const item of list) {
     const norm = normalizeToken(item);
     if (!norm) continue;
     if (tokens.has(norm)) return true;
-    const stripped = norm.startsWith("jpt ") ? norm.slice(4).trim() : norm;
+    const stripped = norm.replace(/^(jpt|mr\.?|ms\.?|mrs\.?)\s+/i, "").trim();
     if (stripped && tokens.has(stripped)) return true;
   }
   return false;
@@ -257,9 +286,25 @@ export async function fetchMyWorkBundle(
     return fallback.data || [];
   };
 
+  const fetchAllProjectsDirect = async (): Promise<Project[]> => {
+    try {
+      const { data, error } = await supabase
+        .from("projects")
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (!error && Array.isArray(data)) {
+        return data.map(fromDbProject);
+      }
+      console.warn("[MyWork] Direct projects query warning, falling back:", error?.message);
+    } catch (err) {
+      console.warn("[MyWork] Direct projects query exception:", err);
+    }
+    return fetchProjects(true);
+  };
+
   const [ticketRows, projects] = await Promise.all([
     fetchAllTicketsSafe(),
-    fetchProjects(true),
+    fetchAllProjectsDirect(),
   ]);
 
   const tickets: MyWorkTicketItem[] = [];
@@ -487,8 +532,13 @@ export async function fetchMyWorkBundle(
 
     plansToScan.forEach((pl) => {
       pl.tasks.forEach((tk, idx) => {
-        if (!tk || tk.isHeader || tk.level === "phase") return;
-        if (!matchesAssigneeString(tk.assignee, tokens)) return;
+        if (!tk) return;
+        const rawAssignee =
+          tk.assignee ||
+          (Array.isArray((tk as any).assignees)
+            ? (tk as any).assignees.join(", ")
+            : (tk as any).assignees || "");
+        if (!rawAssignee || !matchesAssigneeString(rawAssignee, tokens)) return;
 
         matchedProjectTaskCount++;
         let prog = tk.progress !== undefined ? Number(tk.progress) : tk.status === "Completed" ? 100 : 0;
@@ -515,7 +565,7 @@ export async function fetchMyWorkBundle(
           taskId: tk.id,
           taskIndex: tk.taskIndex,
           title: tk.title || "(Chưa đặt tên công việc)",
-          assignee: tk.assignee || "",
+          assignee: String(rawAssignee),
           startDate: tk.startDate || "",
           endDate: tk.endDate || "",
           actualStartDate: tk.actualStartDate || "",
@@ -525,7 +575,7 @@ export async function fetchMyWorkBundle(
           notes: tk.notes || "",
           isCompleted,
           isOverdue,
-          href: `/projects/${proj.id}`,
+          href: `/projects/${proj.id}?tab=plan`,
         });
       });
     });
@@ -718,33 +768,52 @@ export async function quickUpdateMyProjectTask(params: {
 }): Promise<{ success: boolean; error?: string }> {
   const { projectId, planId, taskId, status, progress, actualStartDate, actualEndDate, notes } = params;
 
-  const projects = await fetchProjects(true);
-  const project = projects.find((p) => p.id === projectId);
-  if (!project) {
-    return { success: false, error: "Không tìm thấy dự án." };
+  const { data: dbRow, error: fetchErr } = await supabase
+    .from("projects")
+    .select("*")
+    .eq("id", projectId)
+    .maybeSingle();
+
+  if (fetchErr || !dbRow) {
+    return { success: false, error: "Không tìm thấy dự án trên máy chủ." };
   }
 
-  const sourceTasks: ProjectTask[] =
-    planId === "main"
-      ? project.plan || []
-      : project.subPlans?.find((sp) => sp.id === planId)?.tasks || [];
+  const project = fromDbProject(dbRow);
+  const patchList = (list: ProjectTask[]) =>
+    list.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            status,
+            progress: Math.max(0, Math.min(100, Math.round(progress))),
+            actualStartDate,
+            actualEndDate,
+            notes,
+          }
+        : t
+    );
 
-  const updatedTasks = sourceTasks.map((t) => {
-    if (t.id !== taskId) return t;
-    return {
-      ...t,
-      status,
-      progress: Math.max(0, Math.min(100, Math.round(progress))),
-      actualStartDate,
-      actualEndDate,
-      notes,
-    };
-  });
-
-  const saved = await updateSpecificPlanTasksAsync(projectId, planId, updatedTasks);
-  if (!saved) {
-    return { success: false, error: "Không thể cập nhật task dự án." };
+  if (planId === "main") {
+    project.plan = patchList(project.plan || []);
+    const nonHeader = project.plan.filter((t) => !t.isHeader && t.level !== "phase");
+    if (nonHeader.length > 0) {
+      project.progress = Math.round(
+        nonHeader.reduce((sum, t) => sum + (Number(t.progress) || 0), 0) / nonHeader.length
+      );
+    }
+  } else {
+    project.subPlans = (project.subPlans || []).map((sp) =>
+      sp.id === planId
+        ? { ...sp, tasks: patchList(sp.tasks || []), updatedAt: new Date().toISOString() }
+        : sp
+    );
   }
 
+  const res = await saveProjectToSupabase(project);
+  if (!res.success) {
+    return { success: false, error: res.error || "Không thể lưu cập nhật task dự án." };
+  }
+
+  invalidateCache("projects");
   return { success: true };
 }

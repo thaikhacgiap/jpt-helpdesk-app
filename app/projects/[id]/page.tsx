@@ -490,7 +490,23 @@ export default function ProjectDetailPage() {
   const [allContracts, setAllContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
   const [editLinkSource, setEditLinkSource] = useState<"contract" | "opportunity">("contract");
-  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "dashboard" | "timeline" | "document" | "meetings" | "report">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "plan" | "dashboard" | "timeline" | "document" | "meetings" | "report">(() => {
+    if (typeof window !== "undefined") {
+      const t = new URLSearchParams(window.location.search).get("tab");
+      if (
+        t === "overview" ||
+        t === "plan" ||
+        t === "dashboard" ||
+        t === "timeline" ||
+        t === "document" ||
+        t === "meetings" ||
+        t === "report"
+      ) {
+        return t;
+      }
+    }
+    return "overview";
+  });
 
   // Overview Tab Edit States
   const [isEditingDesc, setIsEditingDesc] = useState(false);

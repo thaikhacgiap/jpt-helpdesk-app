@@ -879,8 +879,21 @@ export default function MyWorkPage() {
                 </div>
 
                 {groupedProjects.length === 0 ? (
-                  <div className="py-7 text-center text-xs text-slate-400">
-                    Không có Dự án hoặc Task dự án nào phù hợp bộ lọc hiện tại.
+                  <div className="py-7 text-center text-xs text-slate-400 space-y-2">
+                    <p>
+                      {bundle.projectTasks.length > 0 && statusFilter === "active"
+                        ? `Bạn không có task dự án nào chưa hoàn thành (hiện có ${bundle.projectTasks.length} task đã hoàn thành).`
+                        : "Không có Dự án hoặc Task dự án nào phù hợp bộ lọc hiện tại."}
+                    </p>
+                    {bundle.projectTasks.length > 0 && statusFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter("all")}
+                        className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100 cursor-pointer"
+                      >
+                        Xem tất cả ({bundle.projectTasks.length} task)
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="divide-y divide-[#e6e9ef]">
@@ -931,11 +944,16 @@ export default function MyWorkPage() {
                                     <div className="font-medium text-[#1b2230]" title={pt.title}>
                                       {pt.title}
                                     </div>
-                                    {pt.notes && (
-                                      <div className="text-[11px] text-[#525b6b] line-clamp-1 mt-0.5">
-                                        Ghi chú: {pt.notes}
-                                      </div>
-                                    )}
+                                    <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-[#525b6b]">
+                                      {pt.assignee && (
+                                        <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-medium">
+                                          Thực hiện: {pt.assignee}
+                                        </span>
+                                      )}
+                                      {pt.notes && (
+                                        <span className="line-clamp-1">Ghi chú: {pt.notes}</span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="py-2.5 px-3 w-40 text-xs text-[#525b6b] whitespace-nowrap tabular-nums">
                                     <div>
