@@ -18,6 +18,7 @@ export interface ProjectTask {
   actualStartDate?: string;
   actualEndDate?: string;
   notes?: string;
+  updatedAt?: string;
   isHeader?: boolean;
   level?: TaskLevel;
   highlightColor?: string;

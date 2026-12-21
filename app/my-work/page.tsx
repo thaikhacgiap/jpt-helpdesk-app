@@ -9,10 +9,13 @@ import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import { ProjectTask } from "@/lib/project-operations";
 import {
   fetchMyWorkBundle,
+  MY_WORK_FILTER_EVENT,
+  MyWorkAlertLevel,
   MyWorkBundle,
   MyWorkMaintenanceTaskItem,
   MyWorkProjectTaskItem,
   MyWorkTicketItem,
+  notifyMyWorkUpdated,
   quickUpdateMyMaintenanceTask,
   quickUpdateMyProjectTask,
   quickUpdateMyTicket,
@@ -35,7 +38,7 @@ import {
 } from "lucide-react";
 
 type CategoryFilter = "all" | "tickets" | "maintenance" | "projects";
-type StatusFilter = "active" | "all" | "completed" | "overdue";
+type StatusFilter = "active" | "all" | "completed" | "overdue" | "overdue_48h" | "overdue_over_48h";
 
 type EditingItem =
   | { kind: "ticket"; item: MyWorkTicketItem }
@@ -138,6 +141,27 @@ export default function MyWorkPage() {
     fetchNhanSu()
       .then((list) => setNhanSuList(list || []))
       .catch(() => {});
+
+    // Read initial ?alert=orange | red filter from URL
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const alertParam = sp.get("alert");
+      if (alertParam === "orange") setStatusFilter("overdue_48h");
+      else if (alertParam === "red") setStatusFilter("overdue_over_48h");
+      else if (sp.get("status") === "overdue") setStatusFilter("overdue");
+
+      const handleFilterEvt = (ev: Event) => {
+        const custom = ev as CustomEvent<{ filter?: StatusFilter }>;
+        if (custom.detail?.filter) {
+          setCategory("all");
+          setStatusFilter(custom.detail.filter);
+        }
+      };
+      window.addEventListener(MY_WORK_FILTER_EVENT, handleFilterEvt);
+      return () => {
+        window.removeEventListener(MY_WORK_FILTER_EVENT, handleFilterEvt);
+      };
+    }
   }, []);
 
   // Determine active target user being viewed (default: logged-in user)
@@ -165,8 +189,11 @@ export default function MyWorkPage() {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const data = await fetchMyWorkBundle(targetUser, nhanSuList);
+      const data = await fetchMyWorkBundle(targetUser, nhanSuList, isManualRefresh);
       setBundle(data);
+      if (isManualRefresh) {
+        notifyMyWorkUpdated();
+      }
     } catch (err) {
       console.error("Error loading My Work:", err);
     } finally {
@@ -182,10 +209,12 @@ export default function MyWorkPage() {
   }, [targetUser?.email, targetUser?.name, nhanSuList.length]);
 
   // Filtering helpers
-  const matchesStatus = (isCompleted: boolean, isOverdue: boolean) => {
+  const matchesStatus = (isCompleted: boolean, isOverdue: boolean, alertLevel: MyWorkAlertLevel) => {
     if (statusFilter === "active") return !isCompleted;
     if (statusFilter === "completed") return isCompleted;
     if (statusFilter === "overdue") return isOverdue;
+    if (statusFilter === "overdue_48h") return !isCompleted && alertLevel === "orange";
+    if (statusFilter === "overdue_over_48h") return !isCompleted && alertLevel === "red";
     return true;
   };
 
@@ -193,7 +222,7 @@ export default function MyWorkPage() {
 
   const filteredTickets = useMemo(() => {
     return bundle.tickets.filter((t) => {
-      if (!matchesStatus(t.isCompleted, t.isOverdue)) return false;
+      if (!matchesStatus(t.isCompleted, t.isOverdue, t.alertLevel)) return false;
       if (!q) return true;
       return (
         t.ticketId.toLowerCase().includes(q) ||
@@ -206,7 +235,7 @@ export default function MyWorkPage() {
 
   const filteredMaintenance = useMemo(() => {
     return bundle.maintenanceTasks.filter((m) => {
-      if (!matchesStatus(m.isCompleted, m.isOverdue)) return false;
+      if (!matchesStatus(m.isCompleted, m.isOverdue, m.alertLevel)) return false;
       if (!q) return true;
       return (
         m.planCode.toLowerCase().includes(q) ||
@@ -220,7 +249,7 @@ export default function MyWorkPage() {
 
   const filteredProjectTasks = useMemo(() => {
     return bundle.projectTasks.filter((p) => {
-      if (!matchesStatus(p.isCompleted, p.isOverdue)) return false;
+      if (!matchesStatus(p.isCompleted, p.isOverdue, p.alertLevel)) return false;
       if (!q) return true;
       return (
         p.projectCode.toLowerCase().includes(q) ||
@@ -536,8 +565,10 @@ export default function MyWorkPage() {
               aria-label="Lọc theo trạng thái"
             >
               <option value="active">Chưa hoàn thành</option>
+              <option value="overdue_48h">Hết hạn ≤ 48h chưa update (Cam)</option>
+              <option value="overdue_over_48h">Hết hạn &gt; 48h chưa update (Đỏ)</option>
+              <option value="overdue">Tất cả quá hạn</option>
               <option value="all">Tất cả trạng thái</option>
-              <option value="overdue">Quá hạn</option>
               <option value="completed">Đã hoàn thành</option>
             </select>
           </div>
@@ -886,16 +917,20 @@ export default function MyWorkPage() {
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap border-r border-slate-200 text-center align-top">
                               <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
-                                  mt.isCompleted,
-                                  mt.isOverdue,
-                                  mt.progress
-                                )}`}
+                                className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                  mt.alertLevel === "red"
+                                    ? "bg-red-50 text-red-700 border border-red-200"
+                                    : mt.alertLevel === "orange"
+                                    ? "bg-amber-50 text-amber-800 border border-amber-300"
+                                    : getStatusPillClass(mt.isCompleted, mt.isOverdue, mt.progress)
+                                }`}
                               >
                                 {mt.isCompleted
                                   ? "Hoàn thành"
-                                  : mt.isOverdue
-                                  ? "Quá hạn"
+                                  : mt.alertLevel === "red"
+                                  ? `Quá hạn (${mt.overdueHours}h)`
+                                  : mt.alertLevel === "orange"
+                                  ? "Quá hạn (≤48h)"
                                   : mt.progress > 0
                                   ? "Đang làm"
                                   : "Chưa làm"}
@@ -1080,16 +1115,20 @@ export default function MyWorkPage() {
                                 </td>
                                 <td className="py-2.5 px-3 w-28 whitespace-nowrap border-r border-slate-200 text-center align-top">
                                   <span
-                                    className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
-                                      pt.isCompleted,
-                                      pt.isOverdue,
-                                      pt.progress
-                                    )}`}
+                                    className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                      pt.alertLevel === "red"
+                                        ? "bg-red-50 text-red-700 border border-red-200"
+                                        : pt.alertLevel === "orange"
+                                        ? "bg-amber-50 text-amber-800 border border-amber-300"
+                                        : getStatusPillClass(pt.isCompleted, pt.isOverdue, pt.progress)
+                                    }`}
                                   >
                                     {pt.isCompleted
                                       ? "Hoàn thành"
-                                      : pt.isOverdue
-                                      ? "Quá hạn"
+                                      : pt.alertLevel === "red"
+                                      ? `Quá hạn (${pt.overdueHours}h)`
+                                      : pt.alertLevel === "orange"
+                                      ? "Quá hạn (≤48h)"
                                       : pt.progress > 0
                                       ? "Đang làm"
                                       : "Chưa làm"}
