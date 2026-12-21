@@ -642,18 +642,18 @@ export default function MyWorkPage() {
           <div className="space-y-5">
             {/* SECTION 1: TICKETS */}
             {(category === "all" || category === "tickets") && (
-              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
-                <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                <div className="px-4 py-2.5 bg-blue-50/50 border-b border-blue-100 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <AlertCircle size={15} className="text-blue-700" />
-                    <h3 className="text-sm font-bold text-blue-950">
+                    <AlertCircle size={15} className="text-blue-600" />
+                    <h3 className="text-sm font-bold text-slate-800">
                       Danh sách Ticket được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold">
                       {filteredTickets.length}
                     </span>
                     {stale48hTickets.length > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold inline-flex items-center gap-1">
+                      <span className="px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold inline-flex items-center gap-1">
                         <AlertTriangle size={11} />
                         {stale48hTickets.length} quá 48h chưa cập nhật
                       </span>
@@ -661,7 +661,7 @@ export default function MyWorkPage() {
                   </div>
                   <Link
                     href="/tickets"
-                    className="text-xs font-semibold text-blue-700 hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
                   >
                     <span>Quản lý Ticket</span>
                     <ExternalLink size={12} />
@@ -676,13 +676,13 @@ export default function MyWorkPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse min-w-[980px]">
                       <thead>
-                        <tr className="bg-[#1e40af] text-white text-xs font-semibold">
-                          <th className="py-2.5 px-3 w-36 border-r border-blue-500/50">Mã Ticket</th>
-                          <th className="py-2.5 px-3 border-r border-blue-500/50">Tiêu đề</th>
-                          <th className="py-2.5 px-3 min-w-[240px] border-r border-blue-500/50">Khách hàng</th>
-                          <th className="py-2.5 px-3 w-32 border-r border-blue-500/50">Mức / SLA</th>
-                          <th className="py-2.5 px-3 w-44 border-r border-blue-500/50">Duration / Cập nhật</th>
-                          <th className="py-2.5 px-3 w-32 border-r border-blue-500/50 text-center">Trạng thái</th>
+                        <tr className="bg-[#eff6ff] text-slate-700 text-xs font-semibold border-b border-blue-200/80">
+                          <th className="py-2.5 px-3 w-36 border-r border-blue-200/70">Mã Ticket</th>
+                          <th className="py-2.5 px-3 border-r border-blue-200/70">Tiêu đề</th>
+                          <th className="py-2.5 px-3 min-w-[240px] border-r border-blue-200/70">Khách hàng</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-blue-200/70">Mức / SLA</th>
+                          <th className="py-2.5 px-3 w-44 border-r border-blue-200/70">Duration / Cập nhật</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-blue-200/70 text-center">Trạng thái</th>
                           <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
                         </tr>
                       </thead>
@@ -785,14 +785,14 @@ export default function MyWorkPage() {
 
             {/* SECTION 2: MAINTENANCE & SUBTASKS */}
             {(category === "all" || category === "maintenance") && (
-              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
-                <div className="px-4 py-2.5 bg-teal-50 border-b border-teal-200 flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                <div className="px-4 py-2.5 bg-teal-50/50 border-b border-teal-100 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Wrench size={15} className="text-teal-700" />
-                    <h3 className="text-sm font-bold text-teal-950">
+                    <Wrench size={15} className="text-teal-600" />
+                    <h3 className="text-sm font-bold text-slate-800">
                       Danh sách Bảo trì &amp; Task con được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-700 text-[11px] font-bold">
                       {filteredMaintenance.length}
                     </span>
                   </div>
@@ -813,13 +813,13 @@ export default function MyWorkPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse min-w-[980px]">
                       <thead>
-                        <tr className="bg-[#0f766e] text-white text-xs font-semibold">
-                          <th className="py-2.5 px-3 w-48 border-r border-teal-500/50">Kế hoạch / Lần</th>
-                          <th className="py-2.5 px-3 border-r border-teal-500/50">Công việc (Task con)</th>
-                          <th className="py-2.5 px-3 min-w-[230px] border-r border-teal-500/50">Khách hàng</th>
-                          <th className="py-2.5 px-3 w-40 border-r border-teal-500/50">Thời gian</th>
-                          <th className="py-2.5 px-3 w-32 border-r border-teal-500/50">Tiến độ</th>
-                          <th className="py-2.5 px-3 w-28 border-r border-teal-500/50 text-center">Trạng thái</th>
+                        <tr className="bg-[#f0fdfa] text-slate-700 text-xs font-semibold border-b border-teal-200/80">
+                          <th className="py-2.5 px-3 w-48 border-r border-teal-200/70">Kế hoạch / Lần</th>
+                          <th className="py-2.5 px-3 border-r border-teal-200/70">Công việc (Task con)</th>
+                          <th className="py-2.5 px-3 min-w-[230px] border-r border-teal-200/70">Khách hàng</th>
+                          <th className="py-2.5 px-3 w-40 border-r border-teal-200/70">Thời gian</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-teal-200/70">Tiến độ</th>
+                          <th className="py-2.5 px-3 w-28 border-r border-teal-200/70 text-center">Trạng thái</th>
                           <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
                         </tr>
                       </thead>
@@ -934,20 +934,20 @@ export default function MyWorkPage() {
 
             {/* SECTION 3: PROJECTS & ASSIGNED TASKS */}
             {(category === "all" || category === "projects") && (
-              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
-                <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                <div className="px-4 py-2.5 bg-indigo-50/50 border-b border-indigo-100 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <FolderKanban size={15} className="text-indigo-700" />
-                    <h3 className="text-sm font-bold text-indigo-950">
+                    <FolderKanban size={15} className="text-indigo-600" />
+                    <h3 className="text-sm font-bold text-slate-800">
                       Danh sách Dự án &amp; Task được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[11px] font-bold">
                       {groupedProjects.length} dự án · {filteredProjectTasks.length} task
                     </span>
                   </div>
                   <Link
                     href="/projects"
-                    className="text-xs font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-indigo-600 hover:underline inline-flex items-center gap-1"
                   >
                     <span>Quản lý Dự án</span>
                     <ExternalLink size={12} />
@@ -975,12 +975,12 @@ export default function MyWorkPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse min-w-[960px]">
                       <thead>
-                        <tr className="bg-[#4338ca] text-white text-xs font-semibold">
-                          <th className="py-2.5 px-3 w-28 border-r border-indigo-400/50">STT / Plan</th>
-                          <th className="py-2.5 px-3 border-r border-indigo-400/50">Công việc (Task dự án)</th>
-                          <th className="py-2.5 px-3 w-48 border-r border-indigo-400/50">Thời gian (KH / TT)</th>
-                          <th className="py-2.5 px-3 w-32 border-r border-indigo-400/50">Tiến độ</th>
-                          <th className="py-2.5 px-3 w-28 border-r border-indigo-400/50 text-center">Trạng thái</th>
+                        <tr className="bg-[#eef2ff] text-slate-700 text-xs font-semibold border-b border-indigo-200/80">
+                          <th className="py-2.5 px-3 w-28 border-r border-indigo-200/70">STT / Plan</th>
+                          <th className="py-2.5 px-3 border-r border-indigo-200/70">Công việc (Task dự án)</th>
+                          <th className="py-2.5 px-3 w-48 border-r border-indigo-200/70">Thời gian (KH / TT)</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-indigo-200/70">Tiến độ</th>
+                          <th className="py-2.5 px-3 w-28 border-r border-indigo-200/70 text-center">Trạng thái</th>
                           <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
                         </tr>
                       </thead>
@@ -988,7 +988,7 @@ export default function MyWorkPage() {
                         {groupedProjects.map((grp) => (
                           <React.Fragment key={grp.projectId}>
                             {/* Project Group Banner Row */}
-                            <tr className="bg-[#eef2ff] border-b border-indigo-200">
+                            <tr className="bg-slate-50/80 border-b border-slate-200">
                               <td colSpan={6} className="px-4 py-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-2 min-w-0">
