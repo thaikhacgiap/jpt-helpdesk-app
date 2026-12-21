@@ -67,6 +67,7 @@ const DEPARTMENTS = [
 
 const PERMISSION_LABELS: Record<string, string> = {
   "/dashboard": "Bảng điều khiển",
+  "/my-work": "Công việc của tôi",
   "/requests": "Yêu cầu dịch vụ",
   "/tickets": "Vé hỗ trợ (Tickets)",
   "/maintenance": "Bảo trì định kỳ",

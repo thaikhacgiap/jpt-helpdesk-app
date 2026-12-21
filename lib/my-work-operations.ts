@@ -1,0 +1,690 @@
+import { supabase } from "./supabase";
+import { invalidateCache } from "./cache";
+import { UserSession } from "./auth-operations";
+import { NhanSu } from "./nhan-su-operations";
+import {
+  fetchProjects,
+  Project,
+  ProjectTask,
+  updateSpecificPlanTasksAsync,
+} from "./project-operations";
+import { addTicketUpdate, safeTicketUpdate } from "./ticket-operations";
+
+export interface MyWorkTicketItem {
+  id: string;
+  ticketId: string;
+  title: string;
+  customerName: string;
+  priority: string;
+  sla: string;
+  slaDeadline?: string;
+  status: string;
+  progressStep: string;
+  assigned: string;
+  following: string;
+  startTime?: string;
+  createdAt?: string;
+  isCompleted: boolean;
+  isOverdue: boolean;
+  href: string;
+}
+
+export interface MyWorkMaintenanceTaskItem {
+  key: string; // unique composite key
+  planDbId: string;
+  planCode: string;
+  planTitle: string;
+  customerName: string;
+  cycleNum: string;
+  totalCycles: number;
+  taskListName?: string;
+  isPlanLevel: boolean; // true if whole plan assigned (no specific subtask)
+  taskId?: string;
+  parentTaskName?: string;
+  title: string;
+  assignees: string[];
+  startDate: string;
+  endDate: string;
+  status: string; // "Chưa thực hiện" | "Đang thực hiện" | "Hoàn thành" | "Todo" | "In Progress" | "Completed"
+  progress: number;
+  notes: string;
+  isCompleted: boolean;
+  isOverdue: boolean;
+  href: string;
+  rawRemark?: unknown;
+}
+
+export interface MyWorkProjectTaskItem {
+  key: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  projectCustomer: string;
+  projectManager: string;
+  projectStatus: string;
+  planId: string; // "main" or subPlan.id
+  planName: string;
+  isProjectManagerOnly: boolean; // true if user is PM of project with no assigned tasks
+  taskId?: string;
+  taskIndex?: string;
+  title: string;
+  assignee: string;
+  startDate: string;
+  endDate: string;
+  actualStartDate: string;
+  actualEndDate: string;
+  status: ProjectTask["status"];
+  progress: number;
+  notes: string;
+  isCompleted: boolean;
+  isOverdue: boolean;
+  href: string;
+}
+
+export interface MyWorkBundle {
+  tickets: MyWorkTicketItem[];
+  maintenanceTasks: MyWorkMaintenanceTaskItem[];
+  projectTasks: MyWorkProjectTaskItem[];
+  managedProjects: Project[];
+}
+
+function normalizeToken(raw?: string | null): string {
+  return String(raw || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function buildIdentityTokens(
+  target: { name?: string; email?: string; maNhanSu?: string },
+  nhanSuList: NhanSu[] = []
+): Set<string> {
+  const tokens = new Set<string>();
+  const add = (val?: string | null) => {
+    const norm = normalizeToken(val);
+    if (!norm) return;
+    tokens.add(norm);
+    // Strip common JPT prefix e.g. "jpt tuan.hm" -> "tuan.hm"
+    if (norm.startsWith("jpt ")) {
+      tokens.add(norm.slice(4).trim());
+    }
+  };
+
+  add(target.name);
+  add(target.maNhanSu);
+
+  const email = (target.email || "").toLowerCase().trim();
+  if (email) {
+    tokens.add(email);
+    const localPart = email.split("@")[0];
+    if (localPart) {
+      add(localPart);
+      // Also support reversed dot handle e.g. "giap.thai" <-> "thai.giap"
+      if (localPart.includes(".")) {
+        const parts = localPart.split(".").filter(Boolean);
+        if (parts.length === 2) {
+          add(`${parts[1]}.${parts[0]}`);
+        }
+      }
+    }
+  }
+
+  // Cross-enrich from nhan_su table by email or name
+  const matchNs = nhanSuList.find((ns) => {
+    const nsEmail = (ns.email || "").toLowerCase().trim();
+    const nsName = normalizeToken(ns.ten_nhan_su);
+    return (email && nsEmail === email) || (target.name && nsName === normalizeToken(target.name));
+  });
+
+  if (matchNs) {
+    add(matchNs.ten_nhan_su);
+    add(matchNs.ma_nhan_su);
+    if (matchNs.email) {
+      const nsEmail = matchNs.email.toLowerCase().trim();
+      tokens.add(nsEmail);
+      const lp = nsEmail.split("@")[0];
+      if (lp) add(lp);
+    }
+  }
+
+  return tokens;
+}
+
+export function matchesAssigneeString(
+  rawAssignee: string | string[] | null | undefined,
+  tokens: Set<string>
+): boolean {
+  if (!rawAssignee || tokens.size === 0) return false;
+  const list = Array.isArray(rawAssignee)
+    ? rawAssignee
+    : String(rawAssignee).split(/[,;/]+/);
+
+  for (const item of list) {
+    const norm = normalizeToken(item);
+    if (!norm) continue;
+    if (tokens.has(norm)) return true;
+    const stripped = norm.startsWith("jpt ") ? norm.slice(4).trim() : norm;
+    if (stripped && tokens.has(stripped)) return true;
+  }
+  return false;
+}
+
+function parseDateSafe(raw?: string | null): Date | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    const d = new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10));
+    if (!isNaN(d.getTime())) return d;
+  }
+  const vn = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (vn) {
+    const d = new Date(parseInt(vn[3], 10), parseInt(vn[2], 10) - 1, parseInt(vn[1], 10));
+    if (!isNaN(d.getTime())) return d;
+  }
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return null;
+}
+
+function normalizeTaskStatusFlag(status?: string, progress?: number): boolean {
+  const s = normalizeToken(status);
+  if (typeof progress === "number" && progress >= 100) return true;
+  return (
+    s === "completed" ||
+    s === "closed" ||
+    s === "done" ||
+    s === "resolved" ||
+    s.includes("hoan thanh") ||
+    s.includes("da dong") ||
+    s.includes("huy")
+  );
+}
+
+function normalizeMaintProgress(task: any): number {
+  let p = task?.progress !== undefined ? Number(task.progress) : undefined;
+  if (p !== undefined && !isNaN(p)) {
+    if (p > 0 && p <= 1 && !normalizeTaskStatusFlag(task?.status)) return Math.round(p * 100);
+    return Math.max(0, Math.min(100, Math.round(p)));
+  }
+  if (normalizeTaskStatusFlag(task?.status)) return 100;
+  const s = normalizeToken(task?.status);
+  if (s.includes("dang") || s.includes("in progress")) return 50;
+  return 0;
+}
+
+export async function fetchMyWorkBundle(
+  targetUser: Pick<UserSession, "name" | "email"> & { maNhanSu?: string },
+  nhanSuList: NhanSu[] = []
+): Promise<MyWorkBundle> {
+  const tokens = buildIdentityTokens(targetUser, nhanSuList);
+  const today = new Date();
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const nowMs = Date.now();
+
+  const [{ data: ticketRows }, projects] = await Promise.all([
+    supabase
+      .from("tickets")
+      .select(
+        "id, ticket_id, title, tt_type, tt_status, status, priority, sla, sla_deadline, progress, assigned, following, creator_name, start_time, created_at, hold_time, remark, customer:customers(id, name)"
+      )
+      .order("created_at", { ascending: false }),
+    fetchProjects(true),
+  ]);
+
+  const tickets: MyWorkTicketItem[] = [];
+  const maintenanceTasks: MyWorkMaintenanceTaskItem[] = [];
+
+  (ticketRows || []).forEach((row: any) => {
+    const tCode = String(row.ticket_id || "").trim();
+    const upperCode = tCode.toUpperCase();
+    const customerName = row.customer?.name || "—";
+
+    const isMaintenance =
+      String(row.tt_type || "").toLowerCase() === "maintenance" || upperCode.startsWith("BTR-");
+
+    if (isMaintenance) {
+      const totalCycles = parseInt(row.hold_time, 10) || 1;
+      let parsed: any = {};
+      if (row.remark) {
+        try {
+          parsed = typeof row.remark === "string" ? JSON.parse(row.remark) : row.remark;
+        } catch {
+          parsed = {};
+        }
+      }
+
+      const cycleMeta = parsed?.cycleMeta || {};
+      const taskListsObj: Record<string, Array<{ id: string; name: string; tasks: any[] }>> =
+        parsed?.taskLists && typeof parsed.taskLists === "object" ? parsed.taskLists : {};
+      const legacyTasksObj: Record<string, any[]> =
+        parsed?.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
+
+      let matchedAnySubTask = false;
+
+      const cycleKeys = new Set<string>([
+        ...Object.keys(taskListsObj),
+        ...Object.keys(legacyTasksObj),
+      ]);
+
+      cycleKeys.forEach((cKey) => {
+        const lists = Array.isArray(taskListsObj[cKey])
+          ? taskListsObj[cKey]
+          : Array.isArray(legacyTasksObj[cKey])
+          ? [{ id: "default", name: "Danh sách công việc", tasks: legacyTasksObj[cKey] }]
+          : [];
+
+        lists.forEach((tl) => {
+          const tasksArr = Array.isArray(tl.tasks) ? tl.tasks : [];
+          const nameById = new Map<string, string>();
+          tasksArr.forEach((tk) => {
+            if (tk?.id) nameById.set(tk.id, tk.name || "");
+          });
+
+          tasksArr.forEach((tk) => {
+            if (!tk) return;
+            const assigneesArr: string[] = Array.isArray(tk.assignees)
+              ? tk.assignees
+              : typeof tk.assignees === "string" && tk.assignees.trim()
+              ? tk.assignees.split(/[,;/]+/).map((s: string) => s.trim())
+              : [];
+
+            if (!matchesAssigneeString(assigneesArr, tokens)) return;
+
+            matchedAnySubTask = true;
+            const prog = normalizeMaintProgress(tk);
+            const isCompleted = normalizeTaskStatusFlag(tk.status, prog);
+            const dueDate = parseDateSafe(tk.endDate || cycleMeta?.[cKey]?.endDate);
+            const isOverdue = !isCompleted && !!dueDate && dueDate.getTime() < todayMidnight;
+
+            maintenanceTasks.push({
+              key: `mt-${row.id}-c${cKey}-${tk.id}`,
+              planDbId: row.id,
+              planCode: tCode || "BTR",
+              planTitle: row.title || "Kế hoạch bảo trì",
+              customerName,
+              cycleNum: cKey,
+              totalCycles,
+              taskListName: tl.name,
+              isPlanLevel: false,
+              taskId: tk.id,
+              parentTaskName: tk.parentId ? nameById.get(tk.parentId) : undefined,
+              title: tk.name || "(Chưa đặt tên task)",
+              assignees: assigneesArr,
+              startDate: tk.startDate || cycleMeta?.[cKey]?.startDate || "",
+              endDate: tk.endDate || cycleMeta?.[cKey]?.endDate || "",
+              status: tk.status || (isCompleted ? "Hoàn thành" : prog > 0 ? "Đang thực hiện" : "Chưa thực hiện"),
+              progress: prog,
+              notes: tk.notes || "",
+              isCompleted,
+              isOverdue,
+              href: `/maintenance/${row.id}`,
+              rawRemark: row.remark,
+            });
+          });
+        });
+      });
+
+      // Also include the maintenance plan itself if the plan is directly assigned to the user
+      if (!matchedAnySubTask && matchesAssigneeString(row.assigned, tokens)) {
+        const activeCycleKey = "1";
+        const cStatus = cycleMeta?.[activeCycleKey]?.status || row.tt_status || "Đang kế hoạch";
+        const isCompleted = normalizeTaskStatusFlag(cStatus);
+        const startStr = cycleMeta?.[activeCycleKey]?.startDate || parsed?.config?.startDate || "";
+        const endStr = cycleMeta?.[activeCycleKey]?.endDate || "";
+        const dueDate = parseDateSafe(endStr || startStr);
+        const isOverdue = !isCompleted && !!dueDate && dueDate.getTime() < todayMidnight;
+
+        maintenanceTasks.push({
+          key: `mt-plan-${row.id}`,
+          planDbId: row.id,
+          planCode: tCode || "BTR",
+          planTitle: row.title || "Kế hoạch bảo trì",
+          customerName,
+          cycleNum: activeCycleKey,
+          totalCycles,
+          isPlanLevel: true,
+          title: row.title || "Kế hoạch bảo trì",
+          assignees: String(row.assigned || "")
+            .split(/[,;/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          startDate: startStr,
+          endDate: endStr,
+          status: cStatus,
+          progress: isCompleted ? 100 : 0,
+          notes: "",
+          isCompleted,
+          isOverdue,
+          href: `/maintenance/${row.id}`,
+          rawRemark: row.remark,
+        });
+      }
+      return;
+    }
+
+    // Skip raw request rows (CR-, TH-, SR-, TR-) — only show support tickets (TK- or non-request tickets)
+    const isRawRequest =
+      upperCode.startsWith("CR-") ||
+      upperCode.startsWith("TH-") ||
+      upperCode.startsWith("SR-") ||
+      upperCode.startsWith("TR-");
+    if (isRawRequest) return;
+
+    if (!matchesAssigneeString(row.assigned, tokens)) return;
+
+    const statusStr = row.tt_status || row.status || "In progress";
+    const isCompleted = normalizeTaskStatusFlag(statusStr);
+    let isOverdue = false;
+    if (!isCompleted && row.sla_deadline) {
+      const dl = new Date(row.sla_deadline).getTime();
+      if (!isNaN(dl) && dl < nowMs) isOverdue = true;
+    }
+
+    tickets.push({
+      id: row.id,
+      ticketId: tCode || row.id,
+      title: row.title || "(Chưa có tiêu đề)",
+      customerName,
+      priority: row.priority || "—",
+      sla: row.sla || "—",
+      slaDeadline: row.sla_deadline || undefined,
+      status: statusStr,
+      progressStep: row.progress || "—",
+      assigned: row.assigned || "",
+      following: row.following || "",
+      startTime: row.start_time || undefined,
+      createdAt: row.created_at || undefined,
+      isCompleted,
+      isOverdue,
+      href: `/tickets/${row.id}`,
+    });
+  });
+
+  // Projects & assigned project tasks (across M-Plan and all S-Plans)
+  const projectTasks: MyWorkProjectTaskItem[] = [];
+  const managedProjects: Project[] = [];
+
+  (projects || []).forEach((proj) => {
+    const isPM = matchesAssigneeString(proj.manager, tokens);
+    if (isPM) {
+      managedProjects.push(proj);
+    }
+
+    const plansToScan: Array<{ id: string; name: string; tasks: ProjectTask[] }> = [
+      { id: "main", name: proj.mainPlanName || "M-Plan", tasks: proj.plan || [] },
+      ...(proj.subPlans || []).map((sp, idx) => ({
+        id: sp.id,
+        name: sp.name || `S-Plan ${idx + 1}`,
+        tasks: sp.tasks || [],
+      })),
+    ];
+
+    let matchedProjectTaskCount = 0;
+
+    plansToScan.forEach((pl) => {
+      pl.tasks.forEach((tk, idx) => {
+        if (!tk || tk.isHeader || tk.level === "phase") return;
+        if (!matchesAssigneeString(tk.assignee, tokens)) return;
+
+        matchedProjectTaskCount++;
+        let prog = tk.progress !== undefined ? Number(tk.progress) : tk.status === "Completed" ? 100 : 0;
+        if (isNaN(prog)) prog = 0;
+        if (tk.status === "Completed" && prog <= 1) prog = 100;
+        if (prog > 0 && prog <= 1 && tk.status !== "Completed") prog = Math.round(prog * 100);
+        prog = Math.max(0, Math.min(100, Math.round(prog)));
+
+        const isCompleted = prog >= 100 || tk.status === "Completed";
+        const dueDate = parseDateSafe(tk.endDate || tk.actualEndDate);
+        const isOverdue = !isCompleted && !!dueDate && dueDate.getTime() < todayMidnight;
+
+        projectTasks.push({
+          key: `proj-${proj.id}-${pl.id}-${tk.id || idx}`,
+          projectId: proj.id,
+          projectCode: proj.code,
+          projectName: proj.name,
+          projectCustomer: proj.customer || "—",
+          projectManager: proj.manager || "—",
+          projectStatus: proj.status || "Đang triển khai",
+          planId: pl.id,
+          planName: pl.name,
+          isProjectManagerOnly: false,
+          taskId: tk.id,
+          taskIndex: tk.taskIndex,
+          title: tk.title || "(Chưa đặt tên công việc)",
+          assignee: tk.assignee || "",
+          startDate: tk.startDate || "",
+          endDate: tk.endDate || "",
+          actualStartDate: tk.actualStartDate || "",
+          actualEndDate: tk.actualEndDate || "",
+          status: isCompleted ? "Completed" : prog > 0 || tk.status === "In Progress" ? "In Progress" : "Todo",
+          progress: prog,
+          notes: tk.notes || "",
+          isCompleted,
+          isOverdue,
+          href: `/projects/${proj.id}`,
+        });
+      });
+    });
+
+    // If user is PM of this project and has no individual tasks in it, still list the project so they can track/jump to it
+    if (isPM && matchedProjectTaskCount === 0) {
+      const isCompleted = normalizeTaskStatusFlag(proj.status, proj.progress);
+      const dueDate = parseDateSafe(proj.endDate);
+      const isOverdue = !isCompleted && !!dueDate && dueDate.getTime() < todayMidnight;
+
+      projectTasks.push({
+        key: `proj-pm-${proj.id}`,
+        projectId: proj.id,
+        projectCode: proj.code,
+        projectName: proj.name,
+        projectCustomer: proj.customer || "—",
+        projectManager: proj.manager || "—",
+        projectStatus: proj.status || "Đang triển khai",
+        planId: "main",
+        planName: "Quản lý dự án (PM)",
+        isProjectManagerOnly: true,
+        title: `Quản lý dự án: ${proj.name}`,
+        assignee: proj.manager || "",
+        startDate: proj.startDate || "",
+        endDate: proj.endDate || "",
+        actualStartDate: "",
+        actualEndDate: "",
+        status: isCompleted ? "Completed" : (proj.progress || 0) > 0 ? "In Progress" : "Todo",
+        progress: proj.progress || 0,
+        notes: "",
+        isCompleted,
+        isOverdue,
+        href: `/projects/${proj.id}`,
+      });
+    }
+  });
+
+  return {
+    tickets,
+    maintenanceTasks,
+    projectTasks,
+    managedProjects,
+  };
+}
+
+/**
+ * Quick-update a support Ticket status + optional troubleshooting update note.
+ */
+export async function quickUpdateMyTicket(params: {
+  ticketDbId: string;
+  ttStatus: string;
+  updateNote?: string;
+  updatedBy?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const { ticketDbId, ttStatus, updateNote, updatedBy } = params;
+  const nowIso = new Date().toISOString();
+  const isCompleted = normalizeTaskStatusFlag(ttStatus);
+
+  const payload: Record<string, unknown> = {
+    tt_status: ttStatus,
+    updated_at: nowIso,
+  };
+  if (isCompleted) {
+    payload.end_time = nowIso;
+    payload.resolve_time = nowIso;
+  }
+
+  const { error } = await safeTicketUpdate(ticketDbId, payload);
+  if (error) {
+    return { success: false, error: error.message || "Không thể cập nhật Ticket." };
+  }
+
+  if (updateNote && updateNote.trim()) {
+    await addTicketUpdate(ticketDbId, {
+      updates: updateNote.trim(),
+      ttStatus,
+      updated_by: updatedBy,
+    });
+  }
+
+  return { success: true };
+}
+
+/**
+ * Quick-update a Maintenance sub-task (or plan cycle) directly in Supabase tickets.remark JSON.
+ */
+export async function quickUpdateMyMaintenanceTask(params: {
+  planDbId: string;
+  cycleNum: string;
+  taskId?: string;
+  isPlanLevel: boolean;
+  status: string;
+  progress: number;
+  startDate: string;
+  endDate: string;
+  notes: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const { planDbId, cycleNum, taskId, isPlanLevel, status, progress, startDate, endDate, notes } = params;
+
+  const { data: latestRow, error: fetchErr } = await supabase
+    .from("tickets")
+    .select("id, remark")
+    .eq("id", planDbId)
+    .maybeSingle();
+
+  if (fetchErr || !latestRow) {
+    return { success: false, error: "Không tìm thấy kế hoạch bảo trì trên máy chủ." };
+  }
+
+  let remarkObj: any = {};
+  if (latestRow.remark) {
+    try {
+      remarkObj =
+        typeof latestRow.remark === "string" ? JSON.parse(latestRow.remark) : latestRow.remark;
+    } catch {
+      remarkObj = {};
+    }
+  }
+
+  if (isPlanLevel || !taskId) {
+    const cycleMeta = { ...(remarkObj.cycleMeta || {}) };
+    const normalizedCycleStatus =
+      status === "Hoàn thành" || progress >= 100
+        ? "Hoàn thành"
+        : status === "Đang thực hiện" || progress > 0
+        ? "Đang thực hiện"
+        : "Đang kế hoạch";
+    cycleMeta[cycleNum] = {
+      ...(cycleMeta[cycleNum] || {}),
+      status: normalizedCycleStatus,
+      startDate: startDate || cycleMeta[cycleNum]?.startDate || "",
+      endDate: endDate || cycleMeta[cycleNum]?.endDate || "",
+    };
+    remarkObj.cycleMeta = cycleMeta;
+  } else {
+    const patchTask = (t: any) => {
+      if (!t || t.id !== taskId) return t;
+      return {
+        ...t,
+        status,
+        progress: Math.max(0, Math.min(100, Math.round(progress))),
+        startDate,
+        endDate,
+        notes,
+      };
+    };
+
+    if (remarkObj.taskLists && Array.isArray(remarkObj.taskLists[cycleNum])) {
+      remarkObj.taskLists[cycleNum] = remarkObj.taskLists[cycleNum].map((tl: any) => ({
+        ...tl,
+        tasks: Array.isArray(tl.tasks) ? tl.tasks.map(patchTask) : [],
+      }));
+      // Re-flatten tasks[cycleNum] to stay 100% consistent with MaintenanceDetailPage
+      const flattened: any[] = [];
+      remarkObj.taskLists[cycleNum].forEach((tl: any) => {
+        if (Array.isArray(tl.tasks)) flattened.push(...tl.tasks);
+      });
+      remarkObj.tasks = { ...(remarkObj.tasks || {}), [cycleNum]: flattened };
+    } else if (remarkObj.tasks && Array.isArray(remarkObj.tasks[cycleNum])) {
+      remarkObj.tasks[cycleNum] = remarkObj.tasks[cycleNum].map(patchTask);
+    }
+  }
+
+  const { error: updateErr } = await safeTicketUpdate(planDbId, {
+    remark: JSON.stringify(remarkObj),
+    updated_at: new Date().toISOString(),
+  });
+
+  if (updateErr) {
+    return { success: false, error: updateErr.message || "Không thể lưu cập nhật bảo trì." };
+  }
+
+  invalidateCache("maintenance");
+  invalidateCache("tickets");
+  return { success: true };
+}
+
+/**
+ * Quick-update an assigned Project task directly in Supabase & local cache.
+ */
+export async function quickUpdateMyProjectTask(params: {
+  projectId: string;
+  planId: string;
+  taskId: string;
+  status: ProjectTask["status"];
+  progress: number;
+  actualStartDate: string;
+  actualEndDate: string;
+  notes: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const { projectId, planId, taskId, status, progress, actualStartDate, actualEndDate, notes } = params;
+
+  const projects = await fetchProjects(true);
+  const project = projects.find((p) => p.id === projectId);
+  if (!project) {
+    return { success: false, error: "Không tìm thấy dự án." };
+  }
+
+  const sourceTasks: ProjectTask[] =
+    planId === "main"
+      ? project.plan || []
+      : project.subPlans?.find((sp) => sp.id === planId)?.tasks || [];
+
+  const updatedTasks = sourceTasks.map((t) => {
+    if (t.id !== taskId) return t;
+    return {
+      ...t,
+      status,
+      progress: Math.max(0, Math.min(100, Math.round(progress))),
+      actualStartDate,
+      actualEndDate,
+      notes,
+    };
+  });
+
+  const saved = await updateSpecificPlanTasksAsync(projectId, planId, updatedTasks);
+  if (!saved) {
+    return { success: false, error: "Không thể cập nhật task dự án." };
+  }
+
+  return { success: true };
+}

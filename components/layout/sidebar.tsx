@@ -22,6 +22,7 @@ import {
   Server,
   Bell,
   BookOpen,
+  ClipboardCheck,
 } from "lucide-react";
 
 import { fetchRequests } from "@/lib/request-operations";
@@ -200,16 +201,27 @@ export default function Sidebar() {
           </div>
         </div>
 
-        {/* DASHBOARD (STANDALONE AT TOP OUTSIDE DỊCH VỤ) */}
-        {showLink("/dashboard") && (
-          <div className="mb-5">
-            <Link
-              href="/dashboard"
-              className={menuItemClass({ isActive: pathname === "/dashboard" })}
-            >
-              <LayoutDashboard size={18} className="shrink-0" />
-              <span className="truncate">Dashboard</span>
-            </Link>
+        {/* DASHBOARD & CÔNG VIỆC CỦA TÔI (STANDALONE AT TOP OUTSIDE DỊCH VỤ) */}
+        {(showLink("/dashboard") || showLink("/my-work")) && (
+          <div className="mb-5 space-y-1">
+            {showLink("/dashboard") && (
+              <Link
+                href="/dashboard"
+                className={menuItemClass({ isActive: pathname === "/dashboard" })}
+              >
+                <LayoutDashboard size={18} className="shrink-0" />
+                <span className="truncate">Dashboard</span>
+              </Link>
+            )}
+            {showLink("/my-work") && (
+              <Link
+                href="/my-work"
+                className={menuItemClass({ isActive: pathname.startsWith("/my-work") })}
+              >
+                <ClipboardCheck size={18} className="shrink-0" />
+                <span className="truncate">Công việc của tôi</span>
+              </Link>
+            )}
           </div>
         )}
 

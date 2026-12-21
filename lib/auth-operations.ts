@@ -367,6 +367,11 @@ export function hasAccess(role: UserSession["role"], pathname: string): boolean 
 
   if (role === "Admin") return true;
 
+  // Mọi tài khoản nội bộ (PM, Kỹ thuật) đều được phép truy cập Công việc của tôi (/my-work)
+  if (role !== "Customer" && (path === "/my-work" || path.startsWith("/my-work/"))) {
+    return true;
+  }
+
   // Tài khoản Kỹ thuật & Support luôn được phép vào phân hệ Dự án (/projects)
   if (role === "Technical" && (path === "/projects" || path.startsWith("/projects/"))) {
     return true;
