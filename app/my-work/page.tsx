@@ -265,6 +265,12 @@ export default function MyWorkPage() {
     return Array.from(map.values());
   }, [filteredProjectTasks]);
 
+  // Stale tickets (> 48h without update)
+  const stale48hTickets = useMemo(
+    () => bundle.tickets.filter((t) => t.isStale48h),
+    [bundle.tickets]
+  );
+
   // Summary KPIs
   const kpi = useMemo(() => {
     const activeTickets = bundle.tickets.filter((t) => !t.isCompleted).length;
@@ -591,6 +597,41 @@ export default function MyWorkPage() {
           </div>
         </div>
 
+        {/* 48h No-Update Ticket Alert Banner */}
+        {!loading && stale48hTickets.length > 0 && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-950 space-y-1">
+                <div className="font-bold text-sm text-amber-900">
+                  Cảnh báo: Có {stale48hTickets.length} Ticket quá 48 giờ chưa có cập nhật mới!
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {stale48hTickets.map((tk) => (
+                    <button
+                      key={tk.id}
+                      type="button"
+                      onClick={() => openEditTicket(tk)}
+                      className="px-2 py-0.5 rounded-md bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer transition"
+                      title={`Bấm để cập nhật ngay Ticket ${tk.ticketId}`}
+                    >
+                      <span>{tk.ticketId}</span>
+                      <span className="text-red-600 font-bold">({tk.hoursSinceUpdate}h)</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => openEditTicket(stale48hTickets[0])}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer transition"
+            >
+              Cập nhật ngay
+            </button>
+          </div>
+        )}
+
         {/* Loading State */}
         {loading ? (
           <div className="bg-white border border-[#dde1e8] rounded-xl p-12 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
@@ -598,23 +639,29 @@ export default function MyWorkPage() {
             <span>Đang tổng hợp danh sách Ticket, Bảo trì và Dự án được phân công...</span>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-5">
             {/* SECTION 1: TICKETS */}
             {(category === "all" || category === "tickets") && (
-              <section className="bg-white border border-[#dde1e8] rounded-xl overflow-hidden shadow-2xs">
-                <div className="px-4 py-2.5 bg-slate-50/80 border-b border-[#e6e9ef] flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
+                <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <AlertCircle size={15} className="text-blue-600" />
-                    <h3 className="text-sm font-semibold text-[#1b2230]">
+                    <AlertCircle size={15} className="text-blue-700" />
+                    <h3 className="text-sm font-bold text-blue-950">
                       Danh sách Ticket được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-bold">
                       {filteredTickets.length}
                     </span>
+                    {stale48hTickets.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold inline-flex items-center gap-1">
+                        <AlertTriangle size={11} />
+                        {stale48hTickets.length} quá 48h chưa cập nhật
+                      </span>
+                    )}
                   </div>
                   <Link
                     href="/tickets"
-                    className="text-xs font-semibold text-[#1f4fd1] hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-blue-700 hover:underline inline-flex items-center gap-1"
                   >
                     <span>Quản lý Ticket</span>
                     <ExternalLink size={12} />
@@ -627,45 +674,74 @@ export default function MyWorkPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[780px]">
+                    <table className="w-full text-left border-collapse min-w-[980px]">
                       <thead>
-                        <tr className="border-b border-[#e6e9ef] text-xs font-semibold text-[#525b6b] bg-white">
-                          <th className="py-2.5 px-4 w-36">Mã Ticket</th>
-                          <th className="py-2.5 px-3">Tiêu đề</th>
-                          <th className="py-2.5 px-3 w-44">Khách hàng</th>
-                          <th className="py-2.5 px-3 w-28">Mức / SLA</th>
-                          <th className="py-2.5 px-3 w-32">Trạng thái</th>
-                          <th className="py-2.5 px-4 w-36 text-right">Thao tác</th>
+                        <tr className="bg-[#1e40af] text-white text-xs font-semibold">
+                          <th className="py-2.5 px-3 w-36 border-r border-blue-500/50">Mã Ticket</th>
+                          <th className="py-2.5 px-3 border-r border-blue-500/50">Tiêu đề</th>
+                          <th className="py-2.5 px-3 min-w-[240px] border-r border-blue-500/50">Khách hàng</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-blue-500/50">Mức / SLA</th>
+                          <th className="py-2.5 px-3 w-44 border-r border-blue-500/50">Duration / Cập nhật</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-blue-500/50 text-center">Trạng thái</th>
+                          <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#eef0f4] text-sm">
+                      <tbody className="divide-y divide-slate-200 text-sm">
                         {filteredTickets.map((tk) => (
                           <tr
                             key={tk.id}
                             onClick={() => openEditTicket(tk)}
-                            className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
+                            className={`transition-colors cursor-pointer group ${
+                              tk.isStale48h
+                                ? "bg-amber-50/60 hover:bg-amber-100/60"
+                                : "bg-white hover:bg-blue-50/40"
+                            }`}
                           >
-                            <td className="py-2.5 px-4 font-semibold text-[#1f4fd1] whitespace-nowrap">
+                            <td className="py-2.5 px-3 font-semibold text-[#1f4fd1] whitespace-nowrap border-r border-slate-200 align-top">
                               {tk.ticketId}
                             </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-medium text-[#1b2230] line-clamp-1" title={tk.title}>
+                            <td className="py-2.5 px-3 border-r border-slate-200 align-top">
+                              <div className="font-medium text-[#1b2230] leading-snug">
                                 {tk.title}
                               </div>
-                              {tk.isOverdue && (
-                                <span className="text-[11px] font-semibold text-red-600 inline-flex items-center gap-1 mt-0.5">
-                                  <AlertTriangle size={11} /> Quá hạn SLA
-                                </span>
-                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {tk.isOverdue && (
+                                  <span className="px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] font-bold text-red-700 inline-flex items-center gap-1">
+                                    <AlertTriangle size={10} /> Quá hạn SLA
+                                  </span>
+                                )}
+                                {tk.isStale48h && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900 inline-flex items-center gap-1">
+                                    <AlertTriangle size={10} /> Quá 48h chưa cập nhật ({tk.hoursSinceUpdate}h)
+                                  </span>
+                                )}
+                              </div>
                             </td>
-                            <td className="py-2.5 px-3 text-xs text-[#525b6b] truncate max-w-[180px]" title={tk.customerName}>
+                            <td className="py-2.5 px-3 text-xs text-slate-700 border-r border-slate-200 whitespace-normal break-words leading-snug align-top">
                               {tk.customerName}
                             </td>
-                            <td className="py-2.5 px-3 text-xs text-[#525b6b] whitespace-nowrap">
+                            <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap border-r border-slate-200 align-top">
                               {tk.priority}
                               {tk.sla && tk.sla !== "—" ? ` · ${tk.sla}` : ""}
                             </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
+                            <td className="py-2.5 px-3 text-xs border-r border-slate-200 align-top whitespace-nowrap">
+                              <div className="font-semibold text-slate-800 inline-flex items-center gap-1 tabular-nums">
+                                <Clock size={12} className="text-blue-600 shrink-0" />
+                                <span>{tk.durationLabel}</span>
+                              </div>
+                              <div
+                                className={`text-[11px] mt-0.5 ${
+                                  tk.isStale48h ? "text-red-600 font-bold" : "text-slate-500"
+                                }`}
+                              >
+                                {tk.isStale48h
+                                  ? `⚠ ${tk.hoursSinceUpdate}h chưa cập nhật`
+                                  : tk.hoursSinceUpdate === 0
+                                  ? "Cập nhật vừa xong"
+                                  : `Cập nhật ${tk.hoursSinceUpdate}h trước`}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap border-r border-slate-200 text-center align-top">
                               <span
                                 className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
                                   tk.isCompleted,
@@ -677,7 +753,7 @@ export default function MyWorkPage() {
                               </span>
                             </td>
                             <td
-                              className="py-2.5 px-4 text-right whitespace-nowrap"
+                              className="py-2.5 px-3 text-center whitespace-nowrap align-top"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center gap-1.5">
@@ -709,20 +785,20 @@ export default function MyWorkPage() {
 
             {/* SECTION 2: MAINTENANCE & SUBTASKS */}
             {(category === "all" || category === "maintenance") && (
-              <section className="bg-white border border-[#dde1e8] rounded-xl overflow-hidden shadow-2xs">
-                <div className="px-4 py-2.5 bg-slate-50/80 border-b border-[#e6e9ef] flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
+                <div className="px-4 py-2.5 bg-teal-50 border-b border-teal-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Wrench size={15} className="text-teal-600" />
-                    <h3 className="text-sm font-semibold text-[#1b2230]">
+                    <Wrench size={15} className="text-teal-700" />
+                    <h3 className="text-sm font-bold text-teal-950">
                       Danh sách Bảo trì &amp; Task con được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white text-[11px] font-bold">
                       {filteredMaintenance.length}
                     </span>
                   </div>
                   <Link
                     href="/maintenance"
-                    className="text-xs font-semibold text-[#1f4fd1] hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-teal-700 hover:underline inline-flex items-center gap-1"
                   >
                     <span>Kế hoạch Bảo trì</span>
                     <ExternalLink size={12} />
@@ -735,61 +811,61 @@ export default function MyWorkPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[820px]">
+                    <table className="w-full text-left border-collapse min-w-[980px]">
                       <thead>
-                        <tr className="border-b border-[#e6e9ef] text-xs font-semibold text-[#525b6b] bg-white">
-                          <th className="py-2.5 px-4 w-44">Kế hoạch / Lần</th>
-                          <th className="py-2.5 px-3">Công việc (Task con)</th>
-                          <th className="py-2.5 px-3 w-40">Khách hàng</th>
-                          <th className="py-2.5 px-3 w-36">Thời gian</th>
-                          <th className="py-2.5 px-3 w-32">Tiến độ</th>
-                          <th className="py-2.5 px-3 w-28">Trạng thái</th>
-                          <th className="py-2.5 px-4 w-36 text-right">Thao tác</th>
+                        <tr className="bg-[#0f766e] text-white text-xs font-semibold">
+                          <th className="py-2.5 px-3 w-48 border-r border-teal-500/50">Kế hoạch / Lần</th>
+                          <th className="py-2.5 px-3 border-r border-teal-500/50">Công việc (Task con)</th>
+                          <th className="py-2.5 px-3 min-w-[230px] border-r border-teal-500/50">Khách hàng</th>
+                          <th className="py-2.5 px-3 w-40 border-r border-teal-500/50">Thời gian</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-teal-500/50">Tiến độ</th>
+                          <th className="py-2.5 px-3 w-28 border-r border-teal-500/50 text-center">Trạng thái</th>
+                          <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#eef0f4] text-sm">
+                      <tbody className="divide-y divide-slate-200 text-sm">
                         {filteredMaintenance.map((mt) => (
                           <tr
                             key={mt.key}
                             onClick={() => openEditMaintenance(mt)}
-                            className="hover:bg-teal-50/40 transition-colors cursor-pointer"
+                            className="bg-white hover:bg-teal-50/40 transition-colors cursor-pointer"
                           >
-                            <td className="py-2.5 px-4 align-top">
-                              <div className="flex items-center gap-1.5">
+                            <td className="py-2.5 px-3 align-top border-r border-slate-200">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-semibold text-teal-700 text-xs">{mt.planCode}</span>
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
                                   Lần {mt.cycleNum}/{mt.totalCycles}
                                 </span>
                               </div>
-                              <div className="text-[11px] text-[#525b6b] truncate max-w-[165px]" title={mt.planTitle}>
+                              <div className="text-[11px] text-[#525b6b] whitespace-normal break-words leading-snug mt-0.5">
                                 {mt.planTitle}
                               </div>
                             </td>
-                            <td className="py-2.5 px-3">
+                            <td className="py-2.5 px-3 border-r border-slate-200 align-top">
                               {mt.parentTaskName && (
-                                <div className="text-[11px] text-slate-400 truncate max-w-[320px]">
+                                <div className="text-[11px] text-slate-400 leading-snug">
                                   {mt.parentTaskName} ↳
                                 </div>
                               )}
-                              <div className="font-medium text-[#1b2230]" title={mt.title}>
+                              <div className="font-medium text-[#1b2230] leading-snug">
                                 {mt.title}
                               </div>
                               {mt.notes && (
-                                <div className="text-[11px] text-[#525b6b] line-clamp-1 mt-0.5">
+                                <div className="text-[11px] text-[#525b6b] line-clamp-2 mt-0.5">
                                   Ghi chú: {mt.notes}
                                 </div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-xs text-[#525b6b] truncate max-w-[160px]" title={mt.customerName}>
+                            <td className="py-2.5 px-3 text-xs text-slate-700 border-r border-slate-200 whitespace-normal break-words leading-snug align-top">
                               {mt.customerName}
                             </td>
-                            <td className="py-2.5 px-3 text-xs text-[#525b6b] whitespace-nowrap tabular-nums">
+                            <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap tabular-nums border-r border-slate-200 align-top">
                               {fmtShortDate(mt.startDate)}
                               {mt.endDate ? ` → ${fmtShortDate(mt.endDate)}` : ""}
                             </td>
-                            <td className="py-2.5 px-3">
-                              <div className="flex items-center gap-2">
-                                <div className="flex-1 h-1.5 rounded bg-[#e6e9ef] overflow-hidden">
+                            <td className="py-2.5 px-3 border-r border-slate-200 align-top">
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <div className="flex-1 h-2 rounded bg-[#e6e9ef] overflow-hidden">
                                   <div
                                     className="h-full rounded"
                                     style={{
@@ -798,7 +874,7 @@ export default function MyWorkPage() {
                                         mt.progress >= 100
                                           ? "#10b981"
                                           : mt.progress > 0
-                                          ? "#1f4fd1"
+                                          ? "#0f766e"
                                           : "#94a3b8",
                                     }}
                                   />
@@ -808,7 +884,7 @@ export default function MyWorkPage() {
                                 </span>
                               </div>
                             </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
+                            <td className="py-2.5 px-3 whitespace-nowrap border-r border-slate-200 text-center align-top">
                               <span
                                 className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
                                   mt.isCompleted,
@@ -826,7 +902,7 @@ export default function MyWorkPage() {
                               </span>
                             </td>
                             <td
-                              className="py-2.5 px-4 text-right whitespace-nowrap"
+                              className="py-2.5 px-3 text-center whitespace-nowrap align-top"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center gap-1.5">
@@ -858,20 +934,20 @@ export default function MyWorkPage() {
 
             {/* SECTION 3: PROJECTS & ASSIGNED TASKS */}
             {(category === "all" || category === "projects") && (
-              <section className="bg-white border border-[#dde1e8] rounded-xl overflow-hidden shadow-2xs">
-                <div className="px-4 py-2.5 bg-slate-50/80 border-b border-[#e6e9ef] flex items-center justify-between gap-2">
+              <section className="bg-white border border-slate-300/90 rounded-xl overflow-hidden shadow-xs">
+                <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <FolderKanban size={15} className="text-indigo-600" />
-                    <h3 className="text-sm font-semibold text-[#1b2230]">
+                    <FolderKanban size={15} className="text-indigo-700" />
+                    <h3 className="text-sm font-bold text-indigo-950">
                       Danh sách Dự án &amp; Task được assign
                     </h3>
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold">
                       {groupedProjects.length} dự án · {filteredProjectTasks.length} task
                     </span>
                   </div>
                   <Link
                     href="/projects"
-                    className="text-xs font-semibold text-[#1f4fd1] hover:underline inline-flex items-center gap-1"
+                    className="text-xs font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
                   >
                     <span>Quản lý Dự án</span>
                     <ExternalLink size={12} />
@@ -896,145 +972,159 @@ export default function MyWorkPage() {
                     )}
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#e6e9ef]">
-                    {groupedProjects.map((grp) => (
-                      <div key={grp.projectId}>
-                        {/* Project Group Header */}
-                        <div className="px-4 py-2 bg-[#f1f4fa] flex flex-wrap items-center justify-between gap-2 border-b border-[#e6e9ef]">
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 text-xs font-bold">
-                              {grp.projectCode}
-                            </span>
-                            <Link
-                              href={grp.href}
-                              className="font-semibold text-sm text-[#1b2230] hover:text-[#1f4fd1] hover:underline truncate"
-                            >
-                              {grp.projectName}
-                            </Link>
-                            <span className="text-xs text-[#525b6b]">· {grp.projectCustomer}</span>
-                          </div>
-                          <Link
-                            href={grp.href}
-                            className="text-xs font-semibold text-[#1f4fd1] hover:underline inline-flex items-center gap-1 shrink-0"
-                          >
-                            <span>Mở Dự án</span>
-                            <ExternalLink size={12} />
-                          </Link>
-                        </div>
-
-                        {/* Tasks inside this Project */}
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse min-w-[780px]">
-                            <tbody className="divide-y divide-[#eef0f4] text-sm">
-                              {grp.tasks.map((pt) => (
-                                <tr
-                                  key={pt.key}
-                                  onClick={() =>
-                                    pt.isProjectManagerOnly ? undefined : openEditProjectTask(pt)
-                                  }
-                                  className="hover:bg-indigo-50/35 transition-colors cursor-pointer"
-                                >
-                                  <td className="py-2.5 px-4 w-28 text-xs text-[#525b6b] whitespace-nowrap">
-                                    <div className="font-semibold text-slate-700">
-                                      {pt.taskIndex || "—"}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">{pt.planName}</div>
-                                  </td>
-                                  <td className="py-2.5 px-3">
-                                    <div className="font-medium text-[#1b2230]" title={pt.title}>
-                                      {pt.title}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-[#525b6b]">
-                                      {pt.assignee && (
-                                        <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-medium">
-                                          Thực hiện: {pt.assignee}
-                                        </span>
-                                      )}
-                                      {pt.notes && (
-                                        <span className="line-clamp-1">Ghi chú: {pt.notes}</span>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 px-3 w-40 text-xs text-[#525b6b] whitespace-nowrap tabular-nums">
-                                    <div>
-                                      KH: {fmtShortDate(pt.startDate)} → {fmtShortDate(pt.endDate)}
-                                    </div>
-                                    {(pt.actualStartDate || pt.actualEndDate) && (
-                                      <div className="text-[11px] text-blue-700">
-                                        TT: {fmtShortDate(pt.actualStartDate)} →{" "}
-                                        {fmtShortDate(pt.actualEndDate)}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-2.5 px-3 w-32">
-                                    <div className="flex items-center gap-2">
-                                      <div className="flex-1 h-1.5 rounded bg-[#e6e9ef] overflow-hidden">
-                                        <div
-                                          className="h-full rounded"
-                                          style={{
-                                            width: `${pt.progress}%`,
-                                            backgroundColor:
-                                              pt.progress >= 100
-                                                ? "#10b981"
-                                                : pt.progress > 0
-                                                ? "#1f4fd1"
-                                                : "#94a3b8",
-                                          }}
-                                        />
-                                      </div>
-                                      <span className="text-xs font-semibold w-8 text-right tabular-nums">
-                                        {pt.progress}%
-                                      </span>
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 px-3 w-28 whitespace-nowrap">
-                                    <span
-                                      className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
-                                        pt.isCompleted,
-                                        pt.isOverdue,
-                                        pt.progress
-                                      )}`}
-                                    >
-                                      {pt.isCompleted
-                                        ? "Hoàn thành"
-                                        : pt.isOverdue
-                                        ? "Quá hạn"
-                                        : pt.progress > 0
-                                        ? "Đang làm"
-                                        : "Chưa làm"}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse min-w-[960px]">
+                      <thead>
+                        <tr className="bg-[#4338ca] text-white text-xs font-semibold">
+                          <th className="py-2.5 px-3 w-28 border-r border-indigo-400/50">STT / Plan</th>
+                          <th className="py-2.5 px-3 border-r border-indigo-400/50">Công việc (Task dự án)</th>
+                          <th className="py-2.5 px-3 w-48 border-r border-indigo-400/50">Thời gian (KH / TT)</th>
+                          <th className="py-2.5 px-3 w-32 border-r border-indigo-400/50">Tiến độ</th>
+                          <th className="py-2.5 px-3 w-28 border-r border-indigo-400/50 text-center">Trạng thái</th>
+                          <th className="py-2.5 px-3 w-36 text-center">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 text-sm">
+                        {groupedProjects.map((grp) => (
+                          <React.Fragment key={grp.projectId}>
+                            {/* Project Group Banner Row */}
+                            <tr className="bg-[#eef2ff] border-b border-indigo-200">
+                              <td colSpan={6} className="px-4 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="px-2 py-0.5 rounded bg-white border border-indigo-300 text-indigo-800 text-xs font-bold shrink-0">
+                                      {grp.projectCode}
                                     </span>
-                                  </td>
-                                  <td
-                                    className="py-2.5 px-4 w-36 text-right whitespace-nowrap"
-                                    onClick={(e) => e.stopPropagation()}
+                                    <Link
+                                      href={grp.href}
+                                      className="font-bold text-sm text-[#1b2230] hover:text-[#4338ca] hover:underline"
+                                    >
+                                      {grp.projectName}
+                                    </Link>
+                                    <span className="text-xs text-slate-600 whitespace-normal break-words">
+                                      · {grp.projectCustomer}
+                                    </span>
+                                  </div>
+                                  <Link
+                                    href={grp.href}
+                                    className="text-xs font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1 shrink-0"
                                   >
-                                    <div className="inline-flex items-center gap-1.5">
-                                      {!pt.isProjectManagerOnly && (
-                                        <button
-                                          type="button"
-                                          onClick={() => openEditProjectTask(pt)}
-                                          className="px-2.5 py-1 rounded-md border border-[#cfd5df] bg-white hover:bg-indigo-50 hover:border-indigo-300 text-xs font-semibold text-[#1b2230] inline-flex items-center gap-1 cursor-pointer"
-                                        >
-                                          <Pencil size={11} />
-                                          <span>Cập nhật</span>
-                                        </button>
-                                      )}
-                                      <Link
-                                        href={pt.href}
-                                        className="p-1.5 rounded-md border border-[#cfd5df] bg-white hover:bg-slate-100 text-[#1f4fd1]"
-                                        title="Mở chi tiết Dự án"
-                                      >
-                                        <ExternalLink size={13} />
-                                      </Link>
+                                    <span>Mở Dự án</span>
+                                    <ExternalLink size={12} />
+                                  </Link>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Tasks inside this Project */}
+                            {grp.tasks.map((pt) => (
+                              <tr
+                                key={pt.key}
+                                onClick={() =>
+                                  pt.isProjectManagerOnly ? undefined : openEditProjectTask(pt)
+                                }
+                                className="bg-white hover:bg-indigo-50/35 transition-colors cursor-pointer"
+                              >
+                                <td className="py-2.5 px-3 w-28 text-xs text-[#525b6b] whitespace-nowrap border-r border-slate-200 align-top">
+                                  <div className="font-semibold text-slate-700">
+                                    {pt.taskIndex || "—"}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">{pt.planName}</div>
+                                </td>
+                                <td className="py-2.5 px-3 border-r border-slate-200 align-top">
+                                  <div className="font-medium text-[#1b2230] leading-snug">
+                                    {pt.title}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-[#525b6b]">
+                                    {pt.assignee && (
+                                      <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-medium">
+                                        Thực hiện: {pt.assignee}
+                                      </span>
+                                    )}
+                                    {pt.notes && (
+                                      <span className="line-clamp-2">Ghi chú: {pt.notes}</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 w-48 text-xs text-slate-600 whitespace-nowrap tabular-nums border-r border-slate-200 align-top">
+                                  <div>
+                                    KH: {fmtShortDate(pt.startDate)} → {fmtShortDate(pt.endDate)}
+                                  </div>
+                                  {(pt.actualStartDate || pt.actualEndDate) && (
+                                    <div className="text-[11px] text-blue-700 mt-0.5">
+                                      TT: {fmtShortDate(pt.actualStartDate)} →{" "}
+                                      {fmtShortDate(pt.actualEndDate)}
                                     </div>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    ))}
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 w-32 border-r border-slate-200 align-top">
+                                  <div className="flex items-center gap-2 pt-0.5">
+                                    <div className="flex-1 h-2 rounded bg-[#e6e9ef] overflow-hidden">
+                                      <div
+                                        className="h-full rounded"
+                                        style={{
+                                          width: `${pt.progress}%`,
+                                          backgroundColor:
+                                            pt.progress >= 100
+                                              ? "#10b981"
+                                              : pt.progress > 0
+                                              ? "#4338ca"
+                                              : "#94a3b8",
+                                        }}
+                                      />
+                                    </div>
+                                    <span className="text-xs font-semibold w-8 text-right tabular-nums">
+                                      {pt.progress}%
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 w-28 whitespace-nowrap border-r border-slate-200 text-center align-top">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusPillClass(
+                                      pt.isCompleted,
+                                      pt.isOverdue,
+                                      pt.progress
+                                    )}`}
+                                  >
+                                    {pt.isCompleted
+                                      ? "Hoàn thành"
+                                      : pt.isOverdue
+                                      ? "Quá hạn"
+                                      : pt.progress > 0
+                                      ? "Đang làm"
+                                      : "Chưa làm"}
+                                  </span>
+                                </td>
+                                <td
+                                  className="py-2.5 px-3 w-36 text-center whitespace-nowrap align-top"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {!pt.isProjectManagerOnly && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditProjectTask(pt)}
+                                        className="px-2.5 py-1 rounded-md border border-[#cfd5df] bg-white hover:bg-indigo-50 hover:border-indigo-300 text-xs font-semibold text-[#1b2230] inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Pencil size={11} />
+                                        <span>Cập nhật</span>
+                                      </button>
+                                    )}
+                                    <Link
+                                      href={pt.href}
+                                      className="p-1.5 rounded-md border border-[#cfd5df] bg-white hover:bg-slate-100 text-[#1f4fd1]"
+                                      title="Mở chi tiết Dự án"
+                                    >
+                                      <ExternalLink size={13} />
+                                    </Link>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </React.Fragment>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </section>

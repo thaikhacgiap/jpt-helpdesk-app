@@ -25,6 +25,11 @@ export interface MyWorkTicketItem {
   following: string;
   startTime?: string;
   createdAt?: string;
+  lastUpdatedAt?: string;
+  durationMs: number;
+  durationLabel: string;
+  hoursSinceUpdate: number;
+  isStale48h: boolean;
   isCompleted: boolean;
   isOverdue: boolean;
   href: string;
@@ -257,6 +262,17 @@ function parseSlaDurationMs(slaTime?: string | null): number | null {
   return null;
 }
 
+function formatDurationVN(ms: number): string {
+  if (!ms || ms < 0) return "0 phút";
+  const totalMinutes = Math.floor(ms / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return hours > 0 ? `${days} ngày ${hours} giờ` : `${days} ngày`;
+  if (hours > 0) return minutes > 0 ? `${hours} giờ ${minutes} phút` : `${hours} giờ`;
+  return `${Math.max(1, minutes)} phút`;
+}
+
 export async function fetchMyWorkBundle(
   targetUser: Pick<UserSession, "name" | "email"> & { maNhanSu?: string },
   nhanSuList: NhanSu[] = []
@@ -286,6 +302,30 @@ export async function fetchMyWorkBundle(
     return fallback.data || [];
   };
 
+  const fetchLatestTicketUpdates = async (): Promise<Map<string, number>> => {
+    const latestMap = new Map<string, number>();
+    try {
+      const { data, error } = await supabase
+        .from("ticket_updates")
+        .select("ticket_id, created_at")
+        .order("created_at", { ascending: false });
+      if (!error && Array.isArray(data)) {
+        data.forEach((u: { ticket_id?: string; created_at?: string }) => {
+          if (!u.ticket_id || !u.created_at) return;
+          const ms = new Date(u.created_at).getTime();
+          if (isNaN(ms)) return;
+          const prev = latestMap.get(u.ticket_id);
+          if (!prev || ms > prev) {
+            latestMap.set(u.ticket_id, ms);
+          }
+        });
+      }
+    } catch {
+      // Ignore if table unavailable
+    }
+    return latestMap;
+  };
+
   const fetchAllProjectsDirect = async (): Promise<Project[]> => {
     try {
       const { data, error } = await supabase
@@ -302,8 +342,9 @@ export async function fetchMyWorkBundle(
     return fetchProjects(true);
   };
 
-  const [ticketRows, projects] = await Promise.all([
+  const [ticketRows, latestUpdateMap, projects] = await Promise.all([
     fetchAllTicketsSafe(),
+    fetchLatestTicketUpdates(),
     fetchAllProjectsDirect(),
   ]);
 
@@ -489,6 +530,27 @@ export async function fetchMyWorkBundle(
       }
     }
 
+    // Calculate ticket Duration (from start_time/request_time/created_at to close/end or now)
+    const startRefStr = row.start_time || row.request_time || row.created_at;
+    const startMs = startRefStr ? new Date(startRefStr).getTime() : NaN;
+    const endRefStr = isCompleted
+      ? row.end_time || row.close_time || row.tt_close_time || row.updated_at
+      : null;
+    const endMs = endRefStr ? new Date(endRefStr).getTime() : nowMs;
+    const durationMs =
+      !isNaN(startMs) && !isNaN(endMs) ? Math.max(0, endMs - startMs) : 0;
+    const durationLabel = !isNaN(startMs) ? formatDurationVN(durationMs) : "—";
+
+    // Calculate hours since last update (latest of ticket_updates, row.updated_at, row.created_at)
+    const candidateMs = [
+      latestUpdateMap.get(row.id) || 0,
+      row.updated_at ? new Date(row.updated_at).getTime() : 0,
+      row.created_at ? new Date(row.created_at).getTime() : 0,
+    ].filter((v) => !isNaN(v) && v > 0);
+    const lastActivityMs = candidateMs.length > 0 ? Math.max(...candidateMs) : nowMs;
+    const hoursSinceUpdate = Math.max(0, Math.floor((nowMs - lastActivityMs) / 3600000));
+    const isStale48h = !isCompleted && hoursSinceUpdate >= 48;
+
     tickets.push({
       id: row.id,
       ticketId: tCode || row.id,
@@ -503,6 +565,11 @@ export async function fetchMyWorkBundle(
       following: row.following || "",
       startTime: row.start_time || undefined,
       createdAt: row.created_at || undefined,
+      lastUpdatedAt: new Date(lastActivityMs).toISOString(),
+      durationMs,
+      durationLabel,
+      hoursSinceUpdate,
+      isStale48h,
       isCompleted,
       isOverdue,
       href: `/tickets/${row.id}`,
