@@ -47,12 +47,13 @@ interface HeaderProps {
 
 const EMPTY_ALERTS: MyWorkAlertSummary = {
   green: 0,
+  yellow: 0,
   orange: 0,
   red: 0,
   breakdown: {
-    tickets: { total: 0, orange: 0, red: 0 },
-    maintenance: { total: 0, orange: 0, red: 0 },
-    projects: { total: 0, orange: 0, red: 0 },
+    tickets: { total: 0, yellow: 0, orange: 0, red: 0 },
+    maintenance: { total: 0, yellow: 0, orange: 0, red: 0 },
+    projects: { total: 0, yellow: 0, orange: 0, red: 0 },
   },
 };
 
@@ -132,7 +133,9 @@ export default function Header({
     };
   }, [shouldHideActions, loadAlerts]);
 
-  const handleIndicatorClick = (filter: "active" | "overdue_48h" | "overdue_over_48h") => {
+  const handleIndicatorClick = (
+    filter: "active" | "due_not_started" | "overdue_48h" | "overdue_over_48h"
+  ) => {
     if (pathname === "/my-work" && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(MY_WORK_FILTER_EVENT, { detail: { filter } }));
     }
@@ -237,15 +240,28 @@ export default function Header({
                 </span>
               </Link>
 
+              {/* YELLOW: Đến hạn nhưng vẫn ở trạng thái chưa thực hiện */}
+              <Link
+                href="/my-work?alert=yellow"
+                onClick={() => handleIndicatorClick("due_not_started")}
+                title={`Đến hạn nhưng vẫn chưa thực hiện: ${alerts.yellow} (Ticket: ${b.tickets.yellow} · Bảo trì: ${b.maintenance.yellow} · Dự án: ${b.projects.yellow})`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-yellow-400/20 hover:bg-yellow-400/35 border border-yellow-300/50 transition cursor-pointer"
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-yellow-300 shadow-[0_0_8px_rgba(253,224,71,0.9)] shrink-0" />
+                <span className="text-xs font-bold text-yellow-100 tabular-nums leading-none">
+                  {alertsLoaded ? alerts.yellow : "–"}
+                </span>
+              </Link>
+
               {/* ORANGE: Hết hạn chưa update trong vòng 48h */}
               <Link
                 href="/my-work?alert=orange"
                 onClick={() => handleIndicatorClick("overdue_48h")}
                 title={`Hết hạn chưa cập nhật trong vòng 48h: ${alerts.orange} (Ticket theo duration: ${b.tickets.orange} · Bảo trì: ${b.maintenance.orange} · Dự án: ${b.projects.orange})`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/25 hover:bg-orange-500/40 border border-orange-400/55 transition cursor-pointer"
               >
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)] shrink-0" />
-                <span className="text-xs font-bold text-amber-100 tabular-nums leading-none">
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shadow-[0_0_8px_rgba(249,115,22,0.9)] shrink-0" />
+                <span className="text-xs font-bold text-orange-100 tabular-nums leading-none">
                   {alertsLoaded ? alerts.orange : "–"}
                 </span>
               </Link>
@@ -255,7 +271,7 @@ export default function Header({
                 href="/my-work?alert=red"
                 onClick={() => handleIndicatorClick("overdue_over_48h")}
                 title={`Hết hạn quá 48h chưa cập nhật: ${alerts.red} (Ticket theo duration: ${b.tickets.red} · Bảo trì: ${b.maintenance.red} · Dự án: ${b.projects.red})`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/40 border border-red-400/50 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/40 border border-red-400/55 transition cursor-pointer"
               >
                 <span
                   className={`w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)] shrink-0 ${

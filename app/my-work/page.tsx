@@ -38,7 +38,14 @@ import {
 } from "lucide-react";
 
 type CategoryFilter = "all" | "tickets" | "maintenance" | "projects";
-type StatusFilter = "active" | "all" | "completed" | "overdue" | "overdue_48h" | "overdue_over_48h";
+type StatusFilter =
+  | "active"
+  | "all"
+  | "completed"
+  | "overdue"
+  | "due_not_started"
+  | "overdue_48h"
+  | "overdue_over_48h";
 
 type EditingItem =
   | { kind: "ticket"; item: MyWorkTicketItem }
@@ -142,11 +149,12 @@ export default function MyWorkPage() {
       .then((list) => setNhanSuList(list || []))
       .catch(() => {});
 
-    // Read initial ?alert=orange | red filter from URL
+    // Read initial ?alert=yellow | orange | red filter from URL
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
       const alertParam = sp.get("alert");
-      if (alertParam === "orange") setStatusFilter("overdue_48h");
+      if (alertParam === "yellow") setStatusFilter("due_not_started");
+      else if (alertParam === "orange") setStatusFilter("overdue_48h");
       else if (alertParam === "red") setStatusFilter("overdue_over_48h");
       else if (sp.get("status") === "overdue") setStatusFilter("overdue");
 
@@ -213,6 +221,7 @@ export default function MyWorkPage() {
     if (statusFilter === "active") return !isCompleted;
     if (statusFilter === "completed") return isCompleted;
     if (statusFilter === "overdue") return isOverdue;
+    if (statusFilter === "due_not_started") return !isCompleted && alertLevel === "yellow";
     if (statusFilter === "overdue_48h") return !isCompleted && alertLevel === "orange";
     if (statusFilter === "overdue_over_48h") return !isCompleted && alertLevel === "red";
     return true;
@@ -565,6 +574,7 @@ export default function MyWorkPage() {
               aria-label="Lọc theo trạng thái"
             >
               <option value="active">Chưa hoàn thành</option>
+              <option value="due_not_started">Đến hạn chưa thực hiện (Vàng)</option>
               <option value="overdue_48h">Hết hạn ≤ 48h chưa update (Cam)</option>
               <option value="overdue_over_48h">Hết hạn &gt; 48h chưa update (Đỏ)</option>
               <option value="overdue">Tất cả quá hạn</option>
@@ -921,7 +931,9 @@ export default function MyWorkPage() {
                                   mt.alertLevel === "red"
                                     ? "bg-red-50 text-red-700 border border-red-200"
                                     : mt.alertLevel === "orange"
-                                    ? "bg-amber-50 text-amber-800 border border-amber-300"
+                                    ? "bg-orange-50 text-orange-800 border border-orange-300"
+                                    : mt.alertLevel === "yellow"
+                                    ? "bg-yellow-50 text-yellow-800 border border-yellow-300"
                                     : getStatusPillClass(mt.isCompleted, mt.isOverdue, mt.progress)
                                 }`}
                               >
@@ -931,6 +943,8 @@ export default function MyWorkPage() {
                                   ? `Quá hạn (${mt.overdueHours}h)`
                                   : mt.alertLevel === "orange"
                                   ? "Quá hạn (≤48h)"
+                                  : mt.alertLevel === "yellow"
+                                  ? "Đến hạn · Chưa làm"
                                   : mt.progress > 0
                                   ? "Đang làm"
                                   : "Chưa làm"}
@@ -1119,7 +1133,9 @@ export default function MyWorkPage() {
                                       pt.alertLevel === "red"
                                         ? "bg-red-50 text-red-700 border border-red-200"
                                         : pt.alertLevel === "orange"
-                                        ? "bg-amber-50 text-amber-800 border border-amber-300"
+                                        ? "bg-orange-50 text-orange-800 border border-orange-300"
+                                        : pt.alertLevel === "yellow"
+                                        ? "bg-yellow-50 text-yellow-800 border border-yellow-300"
                                         : getStatusPillClass(pt.isCompleted, pt.isOverdue, pt.progress)
                                     }`}
                                   >
@@ -1129,6 +1145,8 @@ export default function MyWorkPage() {
                                       ? `Quá hạn (${pt.overdueHours}h)`
                                       : pt.alertLevel === "orange"
                                       ? "Quá hạn (≤48h)"
+                                      : pt.alertLevel === "yellow"
+                                      ? "Đến hạn · Chưa làm"
                                       : pt.progress > 0
                                       ? "Đang làm"
                                       : "Chưa làm"}

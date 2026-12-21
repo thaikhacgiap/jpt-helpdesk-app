@@ -11,7 +11,7 @@ import {
 } from "./project-operations";
 import { addTicketUpdate, getDefaultSlaDuration, safeTicketUpdate } from "./ticket-operations";
 
-export type MyWorkAlertLevel = "none" | "orange" | "red";
+export type MyWorkAlertLevel = "none" | "yellow" | "orange" | "red";
 
 export const MY_WORK_UPDATED_EVENT = "jpt:mywork-updated";
 export const MY_WORK_FILTER_EVENT = "jpt:mywork-filter";
@@ -25,12 +25,13 @@ export function notifyMyWorkUpdated() {
 
 export interface MyWorkAlertSummary {
   green: number; // Tổng các task đang thực hiện (chưa hoàn thành)
+  yellow: number; // Tổng các task đến hạn nhưng vẫn ở trạng thái chưa thực hiện
   orange: number; // Tổng các task hết hạn chưa update trong vòng 48h (<= 48h)
   red: number; // Tổng các task hết hạn quá 48h chưa update (> 48h)
   breakdown: {
-    tickets: { total: number; orange: number; red: number };
-    maintenance: { total: number; orange: number; red: number };
-    projects: { total: number; orange: number; red: number };
+    tickets: { total: number; yellow: number; orange: number; red: number };
+    maintenance: { total: number; yellow: number; orange: number; red: number };
+    projects: { total: number; yellow: number; orange: number; red: number };
   };
 }
 
@@ -304,36 +305,87 @@ function formatDurationVN(ms: number): string {
   return `${Math.max(1, minutes)} phút`;
 }
 
+function isTaskNotStarted(status?: string, progress?: number): boolean {
+  if (typeof progress === "number" && progress > 0) return false;
+  const s = normalizeToken(status);
+  if (!s) return true;
+  if (
+    s.includes("dang lam") ||
+    s.includes("dang thuc hien") ||
+    s.includes("in progress") ||
+    s.includes("dang trien khai") ||
+    s.includes("hoan thanh") ||
+    s === "completed" ||
+    s === "closed" ||
+    s === "done" ||
+    s === "resolved"
+  ) {
+    return false;
+  }
+  return (
+    s === "todo" ||
+    s === "new" ||
+    s === "open" ||
+    s === "pending" ||
+    s.includes("chua") ||
+    s.includes("ke hoach") ||
+    s.includes("chuan bi")
+  );
+}
+
 function computeDueTaskAlert(
   isCompleted: boolean,
+  startDate: Date | null,
   dueDate: Date | null,
+  status: string | undefined,
+  progress: number | undefined,
   updatedAtRaw: string | undefined | null,
   nowMs: number
 ): { isOverdue: boolean; alertLevel: MyWorkAlertLevel; overdueHours: number } {
-  if (isCompleted || !dueDate) {
+  if (isCompleted) {
     return { isOverdue: false, alertLevel: "none", overdueHours: 0 };
   }
-  const dueEndMs = new Date(
-    dueDate.getFullYear(),
-    dueDate.getMonth(),
-    dueDate.getDate(),
-    23,
-    59,
-    59,
-    999
+
+  const nowDate = new Date(nowMs);
+  const todayMidnight = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate()
   ).getTime();
 
-  if (dueEndMs >= nowMs) {
-    return { isOverdue: false, alertLevel: "none", overdueHours: 0 };
+  // 1. Check overdue (past dueDate 23:59:59)
+  if (dueDate) {
+    const dueEndMs = new Date(
+      dueDate.getFullYear(),
+      dueDate.getMonth(),
+      dueDate.getDate(),
+      23,
+      59,
+      59,
+      999
+    ).getTime();
+
+    if (dueEndMs < nowMs) {
+      const parsedUpdatedMs = updatedAtRaw ? new Date(updatedAtRaw).getTime() : 0;
+      const lastUpdateMs = !isNaN(parsedUpdatedMs) && parsedUpdatedMs > 0 ? parsedUpdatedMs : 0;
+      // Measure un-updated elapsed time since expiry (or since last update if updated after expiry)
+      const refMs = Math.max(dueEndMs, lastUpdateMs);
+      const overdueHours = Math.max(0, Math.floor((nowMs - refMs) / 3600000));
+      const alertLevel: MyWorkAlertLevel = nowMs - refMs > 48 * 3600000 ? "red" : "orange";
+      return { isOverdue: true, alertLevel, overdueHours };
+    }
   }
 
-  const parsedUpdatedMs = updatedAtRaw ? new Date(updatedAtRaw).getTime() : 0;
-  const lastUpdateMs = !isNaN(parsedUpdatedMs) && parsedUpdatedMs > 0 ? parsedUpdatedMs : 0;
-  // Measure un-updated elapsed time since expiry (or since last update if updated after expiry)
-  const refMs = Math.max(dueEndMs, lastUpdateMs);
-  const overdueHours = Math.max(0, Math.floor((nowMs - refMs) / 3600000));
-  const alertLevel: MyWorkAlertLevel = nowMs - refMs > 48 * 3600000 ? "red" : "orange";
-  return { isOverdue: true, alertLevel, overdueHours };
+  // 2. Check due / started window but still NOT STARTED -> Yellow
+  if (isTaskNotStarted(status, progress)) {
+    const startReached = !!startDate && startDate.getTime() <= todayMidnight;
+    const dueToday = !!dueDate && dueDate.getTime() <= todayMidnight;
+    if (startReached || dueToday) {
+      return { isOverdue: false, alertLevel: "yellow", overdueHours: 0 };
+    }
+  }
+
+  return { isOverdue: false, alertLevel: "none", overdueHours: 0 };
 }
 
 export function computeMyWorkAlerts(bundle: MyWorkBundle): MyWorkAlertSummary {
@@ -341,23 +393,27 @@ export function computeMyWorkAlerts(bundle: MyWorkBundle): MyWorkAlertSummary {
   const activeMaint = bundle.maintenanceTasks.filter((m) => !m.isCompleted);
   const activeProj = bundle.projectTasks.filter((p) => !p.isCompleted);
 
+  const tkYellow = activeTickets.filter((t) => t.alertLevel === "yellow").length;
   const tkOrange = activeTickets.filter((t) => t.alertLevel === "orange").length;
   const tkRed = activeTickets.filter((t) => t.alertLevel === "red").length;
 
+  const mtYellow = activeMaint.filter((m) => m.alertLevel === "yellow").length;
   const mtOrange = activeMaint.filter((m) => m.alertLevel === "orange").length;
   const mtRed = activeMaint.filter((m) => m.alertLevel === "red").length;
 
+  const pjYellow = activeProj.filter((p) => p.alertLevel === "yellow").length;
   const pjOrange = activeProj.filter((p) => p.alertLevel === "orange").length;
   const pjRed = activeProj.filter((p) => p.alertLevel === "red").length;
 
   return {
     green: activeTickets.length + activeMaint.length + activeProj.length,
+    yellow: tkYellow + mtYellow + pjYellow,
     orange: tkOrange + mtOrange + pjOrange,
     red: tkRed + mtRed + pjRed,
     breakdown: {
-      tickets: { total: activeTickets.length, orange: tkOrange, red: tkRed },
-      maintenance: { total: activeMaint.length, orange: mtOrange, red: mtRed },
-      projects: { total: activeProj.length, orange: pjOrange, red: pjRed },
+      tickets: { total: activeTickets.length, yellow: tkYellow, orange: tkOrange, red: tkRed },
+      maintenance: { total: activeMaint.length, yellow: mtYellow, orange: mtOrange, red: mtRed },
+      projects: { total: activeProj.length, yellow: pjYellow, orange: pjOrange, red: pjRed },
     },
   };
 }
@@ -530,8 +586,19 @@ async function fetchMyWorkBundleUncached(
             matchedAnySubTask = true;
             const prog = normalizeMaintProgress(tk);
             const isCompleted = normalizeTaskStatusFlag(tk.status, prog);
+            const startDateObj = parseDateSafe(tk.startDate || cycleMeta?.[cKey]?.startDate);
             const dueDate = parseDateSafe(tk.endDate || cycleMeta?.[cKey]?.endDate);
-            const dueAlert = computeDueTaskAlert(isCompleted, dueDate, tk.updatedAt, nowMs);
+            const taskStatusStr =
+              tk.status || (isCompleted ? "Hoàn thành" : prog > 0 ? "Đang thực hiện" : "Chưa thực hiện");
+            const dueAlert = computeDueTaskAlert(
+              isCompleted,
+              startDateObj,
+              dueDate,
+              taskStatusStr,
+              prog,
+              tk.updatedAt,
+              nowMs
+            );
 
             maintenanceTasks.push({
               key: `mt-${row.id}-c${cKey}-${tk.id}`,
@@ -571,10 +638,14 @@ async function fetchMyWorkBundleUncached(
         const isCompleted = normalizeTaskStatusFlag(cStatus);
         const startStr = cycleMeta?.[activeCycleKey]?.startDate || parsed?.config?.startDate || "";
         const endStr = cycleMeta?.[activeCycleKey]?.endDate || "";
+        const startDateObj = parseDateSafe(startStr);
         const dueDate = parseDateSafe(endStr || startStr);
         const dueAlert = computeDueTaskAlert(
           isCompleted,
+          startDateObj,
           dueDate,
+          cStatus,
+          isCompleted ? 100 : 0,
           cycleMeta?.[activeCycleKey]?.updatedAt || row.updated_at,
           nowMs
         );
@@ -679,9 +750,10 @@ async function fetchMyWorkBundleUncached(
     const hoursSinceUpdate = Math.max(0, Math.floor(unupdatedMs / 3600000));
     const isStale48h = !isCompleted && unupdatedMs >= 48 * 3600000;
 
-    // Ticket 3-color indicator classification (based on Duration & 48h update window):
+    // Ticket 4-color indicator classification (based on Duration & 48h update window):
     // - Red: open & expired (duration > SLA or duration > 48h) AND un-updated > 48h
     // - Orange: open & expired (duration > SLA) AND un-updated <= 48h
+    // - Yellow: open & NOT expired yet, but approaching SLA (>= 50% SLA or "Going to breach") AND not yet started/updated
     let alertLevel: MyWorkAlertLevel = "none";
     let overdueHours = 0;
     if (!isCompleted) {
@@ -690,6 +762,21 @@ async function fetchMyWorkBundleUncached(
         isOverdue = true;
         overdueHours = hoursSinceUpdate;
         alertLevel = unupdatedMs > 48 * 3600000 ? "red" : "orange";
+      } else {
+        const stNorm = normalizeToken(statusStr);
+        const stepNorm = normalizeToken(row.progress);
+        const isTicketNotStarted =
+          stNorm === "pending" ||
+          stNorm === "new" ||
+          stNorm === "open" ||
+          stNorm.includes("chua") ||
+          (!hasExplicitUpdate && (!stepNorm || stepNorm === "create" || stepNorm === "—"));
+        const isApproachingDue =
+          slaStatusLower.includes("going") ||
+          (slaDurationMs !== null && durationMs >= slaDurationMs * 0.5);
+        if (isTicketNotStarted && isApproachingDue) {
+          alertLevel = "yellow";
+        }
       }
     }
 
@@ -759,8 +846,22 @@ async function fetchMyWorkBundleUncached(
         prog = Math.max(0, Math.min(100, Math.round(prog)));
 
         const isCompleted = prog >= 100 || tk.status === "Completed";
+        const startDateObj = parseDateSafe(tk.startDate || tk.actualStartDate);
         const dueDate = parseDateSafe(tk.endDate || tk.actualEndDate);
-        const dueAlert = computeDueTaskAlert(isCompleted, dueDate, tk.updatedAt, nowMs);
+        const normalizedProjTaskStatus: ProjectTask["status"] = isCompleted
+          ? "Completed"
+          : prog > 0 || tk.status === "In Progress"
+          ? "In Progress"
+          : "Todo";
+        const dueAlert = computeDueTaskAlert(
+          isCompleted,
+          startDateObj,
+          dueDate,
+          normalizedProjTaskStatus,
+          prog,
+          tk.updatedAt,
+          nowMs
+        );
 
         projectTasks.push({
           key: `proj-${proj.id}-${pl.id}-${tk.id || idx}`,
@@ -797,8 +898,17 @@ async function fetchMyWorkBundleUncached(
     // If user is PM of this project and has no individual tasks in it, still list the project so they can track/jump to it
     if (isPM && matchedProjectTaskCount === 0) {
       const isCompleted = normalizeTaskStatusFlag(proj.status, proj.progress);
+      const startDateObj = parseDateSafe(proj.startDate);
       const dueDate = parseDateSafe(proj.endDate);
-      const dueAlert = computeDueTaskAlert(isCompleted, dueDate, undefined, nowMs);
+      const dueAlert = computeDueTaskAlert(
+        isCompleted,
+        startDateObj,
+        dueDate,
+        proj.status,
+        proj.progress,
+        undefined,
+        nowMs
+      );
 
       projectTasks.push({
         key: `proj-pm-${proj.id}`,
