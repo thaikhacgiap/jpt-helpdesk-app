@@ -389,7 +389,7 @@ export default function MyWorkPage() {
     <MainLayout>
       <Header
         title="Công việc của tôi"
-        description="Tập trung toàn bộ Ticket, Bảo trì (bao gồm task con) và Dự án / Task được phân công cho bạn — cập nhật nhanh trực tiếp hoặc mở tới trang gốc."
+        description="Quản lý toàn bộ Ticket, Bảo trì và Dự án được phân công cho bạn."
       />
 
       <div className="space-y-4 text-sm text-[#1b2230]">

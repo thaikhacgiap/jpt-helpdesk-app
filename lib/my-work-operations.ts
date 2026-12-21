@@ -159,7 +159,7 @@ export function matchesAssigneeString(
   if (!rawAssignee || tokens.size === 0) return false;
   const list = Array.isArray(rawAssignee)
     ? rawAssignee
-    : String(rawAssignee).split(/[,;/]+/);
+    : String(rawAssignee).split(/[,;\n/]+/);
 
   for (const item of list) {
     const norm = normalizeToken(item);
@@ -216,6 +216,18 @@ function normalizeMaintProgress(task: any): number {
   return 0;
 }
 
+function parseSlaDurationMs(slaTime?: string | null): number | null {
+  if (!slaTime) return null;
+  const s = String(slaTime).trim().toLowerCase();
+  const hMatch = s.match(/(\d+(?:\.\d+)?)\s*h/);
+  if (hMatch) return parseFloat(hMatch[1]) * 3600000;
+  const dMatch = s.match(/(\d+(?:\.\d+)?)\s*(d|ngay|ngày)/);
+  if (dMatch) return parseFloat(dMatch[1]) * 86400000;
+  const mMatch = s.match(/(\d+(?:\.\d+)?)\s*m/);
+  if (mMatch) return parseFloat(mMatch[1]) * 60000;
+  return null;
+}
+
 export async function fetchMyWorkBundle(
   targetUser: Pick<UserSession, "name" | "email"> & { maNhanSu?: string },
   nhanSuList: NhanSu[] = []
@@ -225,13 +237,28 @@ export async function fetchMyWorkBundle(
   const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const nowMs = Date.now();
 
-  const [{ data: ticketRows }, projects] = await Promise.all([
-    supabase
+  const fetchAllTicketsSafe = async () => {
+    const { data, error } = await supabase
       .from("tickets")
-      .select(
-        "id, ticket_id, title, tt_type, tt_status, status, priority, sla, sla_deadline, progress, assigned, following, creator_name, start_time, created_at, hold_time, remark, customer:customers(id, name)"
-      )
-      .order("created_at", { ascending: false }),
+      .select("*, customer:customers(id, name)")
+      .order("created_at", { ascending: false });
+
+    if (!error && data) return data;
+
+    console.warn("[MyWork] Fallback fetching tickets without customer join:", error?.message);
+    const fallback = await supabase
+      .from("tickets")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (fallback.error) {
+      console.error("[MyWork] Error fetching tickets:", fallback.error.message);
+      return [];
+    }
+    return fallback.data || [];
+  };
+
+  const [ticketRows, projects] = await Promise.all([
+    fetchAllTicketsSafe(),
     fetchProjects(true),
   ]);
 
@@ -241,7 +268,7 @@ export async function fetchMyWorkBundle(
   (ticketRows || []).forEach((row: any) => {
     const tCode = String(row.ticket_id || "").trim();
     const upperCode = tCode.toUpperCase();
-    const customerName = row.customer?.name || "—";
+    const customerName = row.customer?.name || row.customer_name || "—";
 
     const isMaintenance =
       String(row.tt_type || "").toLowerCase() === "maintenance" || upperCode.startsWith("BTR-");
@@ -260,8 +287,19 @@ export async function fetchMyWorkBundle(
       const cycleMeta = parsed?.cycleMeta || {};
       const taskListsObj: Record<string, Array<{ id: string; name: string; tasks: any[] }>> =
         parsed?.taskLists && typeof parsed.taskLists === "object" ? parsed.taskLists : {};
-      const legacyTasksObj: Record<string, any[]> =
+      let legacyTasksObj: Record<string, any[]> =
         parsed?.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
+      // Support oldest legacy remark where root object is directly keyed by cycle number
+      if (
+        Object.keys(taskListsObj).length === 0 &&
+        Object.keys(legacyTasksObj).length === 0 &&
+        parsed &&
+        typeof parsed === "object" &&
+        !parsed.config &&
+        !parsed.cycleMeta
+      ) {
+        legacyTasksObj = parsed;
+      }
 
       let matchedAnySubTask = false;
 
@@ -376,12 +414,34 @@ export async function fetchMyWorkBundle(
 
     if (!matchesAssigneeString(row.assigned, tokens)) return;
 
-    const statusStr = row.tt_status || row.status || "In progress";
+    const statusStr = row.tt_status || "In progress";
     const isCompleted = normalizeTaskStatusFlag(statusStr);
+    const slaStr = row.sla_time || "—";
+    const slaStatusLower = String(row.sla_status || "").toLowerCase();
+
     let isOverdue = false;
-    if (!isCompleted && row.sla_deadline) {
-      const dl = new Date(row.sla_deadline).getTime();
-      if (!isNaN(dl) && dl < nowMs) isOverdue = true;
+    let computedDeadlineIso: string | undefined = undefined;
+    if (!isCompleted) {
+      if (
+        slaStatusLower.includes("breach") ||
+        slaStatusLower.includes("fail") ||
+        slaStatusLower.includes("over") ||
+        slaStatusLower.includes("vi phạm") ||
+        slaStatusLower.includes("quá hạn")
+      ) {
+        isOverdue = true;
+      } else {
+        const durMs = parseSlaDurationMs(row.sla_time);
+        const startRef = row.start_time || row.request_time || row.created_at;
+        if (durMs && startRef) {
+          const startMs = new Date(startRef).getTime();
+          if (!isNaN(startMs)) {
+            const dlMs = startMs + durMs;
+            computedDeadlineIso = new Date(dlMs).toISOString();
+            if (dlMs < nowMs) isOverdue = true;
+          }
+        }
+      }
     }
 
     tickets.push({
@@ -390,8 +450,8 @@ export async function fetchMyWorkBundle(
       title: row.title || "(Chưa có tiêu đề)",
       customerName,
       priority: row.priority || "—",
-      sla: row.sla || "—",
-      slaDeadline: row.sla_deadline || undefined,
+      sla: slaStr,
+      slaDeadline: computedDeadlineIso,
       status: statusStr,
       progressStep: row.progress || "—",
       assigned: row.assigned || "",

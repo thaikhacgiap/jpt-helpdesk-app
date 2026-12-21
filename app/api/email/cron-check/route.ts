@@ -107,18 +107,35 @@ async function runScheduledScan(req: NextRequest, dryRun: boolean, forceResend: 
   const candidates: PendingNotification[] = [];
 
   // 1 & 2. Maintenance upcoming / overdue + Ticket SLA warning
-  const { data: ticketsRows } = await supabase
+  let ticketsRows: any[] = [];
+  const tkRes = await supabase
     .from("tickets")
-    .select("id, ticket_id, title, tt_type, status, tt_status, priority, sla, sla_deadline, start_time, assigned, following, creator_name, hold_time, remark, customer_id, customer:customers(id, name)");
+    .select("*, customer:customers(id, name)");
+  if (!tkRes.error && tkRes.data) {
+    ticketsRows = tkRes.data;
+  } else {
+    const tkFallback = await supabase.from("tickets").select("*");
+    ticketsRows = tkFallback.data || [];
+  }
 
   const nowMs = Date.now();
+
+  const parseSlaMs = (slaTime?: string | null): number | null => {
+    if (!slaTime) return null;
+    const s = String(slaTime).trim().toLowerCase();
+    const h = s.match(/(\d+(?:\.\d+)?)\s*h/);
+    if (h) return parseFloat(h[1]) * 3600000;
+    const d = s.match(/(\d+(?:\.\d+)?)\s*(d|ngay|ngày)/);
+    if (d) return parseFloat(d[1]) * 86400000;
+    return null;
+  };
 
   (ticketsRows || []).forEach((t: any) => {
     const isMaintenance =
       String(t.tt_type || "").toLowerCase() === "maintenance" ||
       String(t.ticket_id || "").toUpperCase().startsWith("BTR-");
 
-    const customerName = t.customer?.name || "—";
+    const customerName = t.customer?.name || t.customer_name || "—";
 
     if (isMaintenance) {
       const totalCycles = parseInt(t.hold_time, 10) || 0;
@@ -236,18 +253,33 @@ async function runScheduledScan(req: NextRequest, dryRun: boolean, forceResend: 
     }
 
     // Regular Support Ticket SLA check
-    const statusLower = String(t.tt_status || t.status || "").toLowerCase();
+    const upperCode = String(t.ticket_id || "").toUpperCase();
+    if (
+      upperCode.startsWith("CR-") ||
+      upperCode.startsWith("TH-") ||
+      upperCode.startsWith("SR-") ||
+      upperCode.startsWith("TR-")
+    ) {
+      return;
+    }
+
+    const statusLower = String(t.tt_status || "").toLowerCase();
     const isClosed =
       statusLower.includes("closed") ||
       statusLower.includes("completed") ||
+      statusLower.includes("resolved") ||
       statusLower.includes("hoàn thành") ||
       statusLower.includes("đóng") ||
       statusLower.includes("hủy");
-    if (isClosed || !t.sla_deadline) return;
+    if (isClosed) return;
 
-    const deadlineMs = new Date(t.sla_deadline).getTime();
-    if (isNaN(deadlineMs)) return;
+    const durMs = parseSlaMs(t.sla_time);
+    const startRef = t.start_time || t.request_time || t.created_at;
+    if (!durMs || !startRef) return;
+    const startMs = new Date(startRef).getTime();
+    if (isNaN(startMs)) return;
 
+    const deadlineMs = startMs + durMs;
     const hoursLeft = (deadlineMs - nowMs) / 3600000;
     if (hoursLeft <= slaLeadHours) {
       const breached = hoursLeft < 0;
@@ -264,7 +296,7 @@ async function runScheduledScan(req: NextRequest, dryRun: boolean, forceResend: 
           { label: "Mã Ticket", value: t.ticket_id || "—" },
           { label: "Tiêu đề", value: t.title || "—" },
           { label: "Khách hàng", value: customerName },
-          { label: "Mức ưu tiên / SLA", value: `${t.priority || "—"} (${t.sla || "—"})` },
+          { label: "Mức ưu tiên / SLA", value: `${t.priority || "—"} (${t.sla_time || "—"})` },
           {
             label: "Hạn SLA",
             value: new Date(deadlineMs).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" }),
@@ -353,15 +385,15 @@ async function runScheduledScan(req: NextRequest, dryRun: boolean, forceResend: 
   // 4. Contracts expiring soon
   const { data: contractsRows } = await supabase
     .from("contracts")
-    .select("id, contract_no, customer, customer_name, service, description, expiry_date, end_date, am, status");
+    .select("id, contract_no, customer, service, description, expiry_date, am, status");
 
   (contractsRows || []).forEach((c: any) => {
-    const expiry = parseDateSafe(c.expiry_date || c.end_date);
+    const expiry = parseDateSafe(c.expiry_date);
     if (!expiry) return;
     const diffDays = Math.round((expiry.getTime() - today.getTime()) / DAY_MS);
     if (diffDays >= 0 && diffDays <= maxContractLead && (contractLeadDays.includes(diffDays) || diffDays === 0)) {
       const cNo = c.contract_no || c.id;
-      const cust = c.customer || c.customer_name || "—";
+      const cust = c.customer || "—";
       candidates.push({
         dedupeKey: `contract_exp:${c.id}:${todayIso}`,
         eventKey: "contract_expiring",
