@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { logOperation } from "./logger";
 import { withCache, invalidateCache } from "./cache";
+import { triggerEmailNotification } from "./email-config";
 
 export interface UserSession {
   email: string;
@@ -495,6 +496,24 @@ export async function createUser(data: Omit<SystemUser, 'id' | 'role' | 'roleLab
 
   invalidateCache("auth_users");
   logOperation("Tạo người dùng", `Đã tạo tài khoản ${newUser.name} (${newUser.email}) với vai trò ${roleLabel}.`);
+
+  triggerEmailNotification({
+    eventKey: "system_account_security",
+    subject: `[JPT Helpdesk] Tài khoản hệ thống của bạn đã được khởi tạo`,
+    headline: `Chào mừng ${newUser.name} đến với JProTech Helpdesk`,
+    summary: "Quản trị viên đã khởi tạo tài khoản đăng nhập hệ thống JPT Helpdesk cho bạn. Vui lòng đổi mật khẩu sau lần đăng nhập đầu tiên.",
+    details: [
+      { label: "Họ và tên", value: newUser.name },
+      { label: "Email đăng nhập", value: newUser.email },
+      { label: "Vai trò", value: roleLabel },
+      { label: "Phòng ban", value: newUser.department || "—" },
+    ],
+    actionPath: "/login",
+    actionLabel: "Đăng nhập hệ thống",
+    relatedUserEmails: [newUser.email],
+    extraRecipients: [newUser.email],
+  });
+
   return { success: true };
 }
 
@@ -544,6 +563,12 @@ export async function toggleUserLock(id: string): Promise<{ success: boolean; er
 }
 
 export async function resetUserPassword(id: string, newPassword: string): Promise<{ success: boolean; error?: string }> {
+  const { data: targetUser } = await supabase
+    .from("system_users")
+    .select("email, name")
+    .eq("id", id)
+    .maybeSingle();
+
   const { error } = await supabase
     .from("system_users")
     .update({ password: newPassword })
@@ -556,6 +581,24 @@ export async function resetUserPassword(id: string, newPassword: string): Promis
   
   invalidateCache("auth_users");
   logOperation("Đặt lại mật khẩu", `Đã đặt lại mật khẩu của người dùng ID ${id}.`);
+
+  if (targetUser?.email) {
+    triggerEmailNotification({
+      eventKey: "system_account_security",
+      subject: `[JPT Helpdesk] Mật khẩu tài khoản của bạn đã được cấp lại`,
+      headline: `Cấp lại mật khẩu cho tài khoản ${targetUser.name || targetUser.email}`,
+      summary: "Quản trị viên vừa đặt lại mật khẩu đăng nhập hệ thống JPT Helpdesk của bạn. Vui lòng liên hệ Admin nếu bạn không yêu cầu thao tác này.",
+      details: [
+        { label: "Tài khoản", value: targetUser.email },
+        { label: "Thời gian cập nhật", value: new Date().toLocaleString("vi-VN") },
+      ],
+      actionPath: "/login",
+      actionLabel: "Đăng nhập JPT Helpdesk",
+      relatedUserEmails: [targetUser.email],
+      extraRecipients: [targetUser.email],
+    });
+  }
+
   return { success: true };
 }
 

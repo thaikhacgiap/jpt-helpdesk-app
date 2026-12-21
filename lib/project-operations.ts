@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { withCache, invalidateCache } from "./cache";
+import { triggerEmailNotification } from "./email-config";
 
 export type TaskLevel = 'phase' | 'main' | 'sub' | 'child';
 
@@ -2142,6 +2143,16 @@ export async function updateSpecificPlanTasksAsync(projectId: string, planId: st
   const index = projects.findIndex(p => p.id === projectId);
   if (index === -1) return undefined;
 
+  const prevTasks: ProjectTask[] =
+    planId === "main"
+      ? projects[index].plan || []
+      : projects[index].subPlans?.find((sp) => sp.id === planId)?.tasks || [];
+
+  const prevAssigneeById = new Map<string, string>();
+  prevTasks.forEach((t) => {
+    if (t.id) prevAssigneeById.set(t.id, (t.assignee || "").trim());
+  });
+
   if (planId === "main") {
     projects[index].plan = tasks;
     recalculateProgress(projects[index]);
@@ -2160,6 +2171,37 @@ export async function updateSpecificPlanTasksAsync(projectId: string, planId: st
   } catch (err) {
     console.warn("Supabase sync updateSpecificPlanTasksAsync error:", err);
   }
+
+  // Notify newly assigned project tasks (skip bulk Excel imports > 5 changed tasks at once)
+  const newlyAssigned = tasks.filter((t) => {
+    const nextAssignee = (t.assignee || "").trim();
+    if (!nextAssignee || t.isHeader || t.level === "phase") return false;
+    const prevAssignee = prevAssigneeById.get(t.id) || "";
+    return nextAssignee !== prevAssignee;
+  });
+
+  if (newlyAssigned.length > 0 && newlyAssigned.length <= 3) {
+    const proj = projects[index];
+    newlyAssigned.forEach((t) => {
+      triggerEmailNotification({
+        eventKey: "project_task_assigned",
+        subject: `[Dự án ${proj.code}] Phân công công việc: ${t.title}`,
+        headline: `Bạn được gán công việc trong dự án ${proj.name}`,
+        summary: `Hạng mục "${t.title}" vừa được phân công cho ${t.assignee}.`,
+        details: [
+          { label: "Dự án", value: `${proj.code} - ${proj.name}` },
+          { label: "Mã / Công việc", value: `${t.taskIndex ? `${t.taskIndex} - ` : ""}${t.title}` },
+          { label: "Người thực hiện", value: t.assignee },
+          { label: "Thời gian dự kiến", value: `${t.startDate || "—"} → ${t.endDate || "—"}` },
+          { label: "PM dự án", value: proj.manager || "—" },
+        ],
+        actionPath: `/projects/${proj.id}`,
+        actionLabel: "Mở Kế hoạch Dự án",
+        relatedUserNames: [t.assignee, proj.manager].filter(Boolean) as string[],
+      });
+    });
+  }
+
   return projects[index];
 }
 

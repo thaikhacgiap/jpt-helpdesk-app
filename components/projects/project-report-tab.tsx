@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Project, ProjectTask } from "@/lib/project-operations";
 import { NhanSu } from "@/lib/nhan-su-operations";
 import { getCurrentUser } from "@/lib/auth-operations";
+import { EmailNotifyPayload } from "@/lib/email-config";
 import {
   ChevronLeft,
   ChevronRight,
@@ -615,6 +616,8 @@ export default function ProjectReportTab({
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
   const [isSendModalOpen, setIsSendModalOpen] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [sendingSystemEmail, setSendingSystemEmail] = useState(false);
+  const [systemEmailResult, setSystemEmailResult] = useState<{ success: boolean; message: string } | null>(null);
 
   // Available plans
   const planOptions = useMemo(() => {
@@ -1121,6 +1124,55 @@ export default function ProjectReportTab({
       setTimeout(() => setCopiedSummary(false), 2000);
     } catch {
       alert("Không thể sao chép vào bộ nhớ tạm.");
+    }
+  };
+
+  const handleSendViaSystemEmail = async () => {
+    setSendingSystemEmail(true);
+    setSystemEmailResult(null);
+    try {
+      const payload: EmailNotifyPayload & { origin: string } = {
+        eventKey: "project_mom_report_sent",
+        subject: `[${project.code}] ${periodInfo.modeLabel} - ${project.name} (${periodInfo.label})`,
+        headline: `${periodInfo.modeLabel}: ${project.name}`,
+        summary: plainTextSummary,
+        details: [
+          { label: "Số báo cáo", value: reportCode },
+          { label: "Dự án", value: `${project.code} - ${project.name}` },
+          { label: "Kỳ báo cáo", value: periodInfo.label },
+          { label: "Người lập", value: authorName },
+          { label: "Tiến độ chung", value: `${kpi.overallProgress}% (${kpi.completedCount}/${kpi.totalCount} hoàn thành)` },
+        ],
+        actionPath: `/projects/${project.id}`,
+        actionLabel: "Mở trang Dự án",
+        relatedUserNames: [project.manager, authorName].filter(Boolean) as string[],
+        origin: typeof window !== "undefined" ? window.location.origin : "",
+      };
+
+      const res = await fetch("/api/email/notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSystemEmailResult({
+          success: true,
+          message: `Đã gửi email từ techsupport@jprotech.vn tới ${data.recipients?.length || 0} người nhận theo phân quyền.`,
+        });
+      } else {
+        setSystemEmailResult({
+          success: false,
+          message: data.reason || data.error || "Chưa gửi được email (kiểm tra cấu hình SMTP trong Setting).",
+        });
+      }
+    } catch (err: unknown) {
+      setSystemEmailResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Lỗi gửi email hệ thống.",
+      });
+    } finally {
+      setSendingSystemEmail(false);
     }
   };
 
@@ -1709,9 +1761,20 @@ export default function ProjectReportTab({
               <textarea
                 readOnly
                 value={plainTextSummary}
-                rows={14}
+                rows={13}
                 className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-mono text-slate-800 leading-relaxed focus:outline-none"
               />
+              {systemEmailResult && (
+                <div
+                  className={`p-2.5 rounded-lg text-xs border ${
+                    systemEmailResult.success
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      : "bg-red-50 border-red-200 text-red-700"
+                  }`}
+                >
+                  {systemEmailResult.message}
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
@@ -1721,37 +1784,46 @@ export default function ProjectReportTab({
                   setIsSendModalOpen(false);
                   setIsPdfPreviewOpen(true);
                 }}
-                className="h-9 px-3.5 rounded-md border border-[#cfd5df] bg-white text-sm font-semibold text-[#1b2230] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3 rounded-md border border-[#cfd5df] bg-white text-xs font-semibold text-[#1b2230] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <FileDown size={15} />
+                <FileDown size={14} />
                 <span>Xem &amp; Xuất PDF</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleCopySummary}
-                  className="h-9 px-3.5 rounded-md border border-[#cfd5df] bg-white text-sm font-semibold text-[#1b2230] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-9 px-3 rounded-md border border-[#cfd5df] bg-white text-xs font-semibold text-[#1b2230] hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   {copiedSummary ? (
                     <>
-                      <Check size={15} className="text-emerald-600" />
+                      <Check size={14} className="text-emerald-600" />
                       <span className="text-emerald-700">Đã sao chép</span>
                     </>
                   ) : (
                     <>
-                      <Copy size={15} />
-                      <span>Sao chép nội dung</span>
+                      <Copy size={14} />
+                      <span>Sao chép</span>
                     </>
                   )}
                 </button>
                 <a
                   href={mailtoHref}
-                  className="h-9 px-4 rounded-md bg-[#1f4fd1] text-white text-sm font-semibold hover:bg-[#1941b0] inline-flex items-center gap-1.5 transition-colors"
+                  className="h-9 px-3 rounded-md border border-[#cfd5df] bg-white hover:bg-slate-50 text-[#1b2230] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                 >
-                  <Mail size={15} />
-                  <span>Mở Email</span>
+                  <Mail size={14} />
+                  <span>Mở ứng dụng Mail</span>
                 </a>
+                <button
+                  type="button"
+                  onClick={handleSendViaSystemEmail}
+                  disabled={sendingSystemEmail}
+                  className="h-9 px-3.5 rounded-md bg-[#1f4fd1] text-white text-xs font-semibold hover:bg-[#1941b0] disabled:opacity-60 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Send size={14} />
+                  <span>{sendingSystemEmail ? "Đang gửi..." : "Gửi qua Email hệ thống"}</span>
+                </button>
               </div>
             </div>
           </div>

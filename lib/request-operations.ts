@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { withCache, invalidateCache } from "@/lib/cache";
+import { triggerEmailNotification } from "@/lib/email-config";
 
 export interface RequestTask {
   id: string;
@@ -390,12 +391,51 @@ export async function createRequest(formData: Omit<RequestTask, 'id' | 'code'> &
   invalidateCache('sidebar');
   invalidateCache('portal_tickets');
   invalidateCache('dashboard');
+
+  triggerEmailNotification({
+    eventKey: "request_created",
+    subject: `[JPT Yêu cầu mới] ${newRequest.code} - ${newRequest.title || "Yêu cầu dịch vụ"}`,
+    headline: `Yêu cầu mới ${newRequest.code}: ${newRequest.title || ""}`,
+    summary: newRequest.description || "Một yêu cầu mới vừa được khởi tạo trên hệ thống JPT Helpdesk.",
+    details: [
+      { label: "Mã yêu cầu", value: newRequest.code },
+      { label: "Loại yêu cầu", value: newRequest.type || "—" },
+      { label: "Khách hàng / Người yêu cầu", value: newRequest.customerName || newRequest.requester || "—" },
+      { label: "Người tiếp nhận", value: newRequest.assignee || "Chưa phân công" },
+      { label: "Trạng thái", value: newRequest.status || "New" },
+    ],
+    actionPath: "/requests",
+    actionLabel: "Mở danh sách Yêu cầu",
+    relatedUserNames: [newRequest.assignee, newRequest.follower].filter(Boolean) as string[],
+    relatedCustomerId: newRequest.customerId,
+  });
+
+  if (newRequest.assignee && newRequest.assignee.trim()) {
+    triggerEmailNotification({
+      eventKey: "request_assigned",
+      subject: `[JPT Phân công Yêu cầu] ${newRequest.code} - ${newRequest.title || ""}`,
+      headline: `Bạn được gán tiếp nhận yêu cầu ${newRequest.code}`,
+      summary: newRequest.description || "Vui lòng kiểm tra và tiếp nhận xử lý yêu cầu được phân công.",
+      details: [
+        { label: "Mã yêu cầu", value: newRequest.code },
+        { label: "Tiêu đề", value: newRequest.title || "—" },
+        { label: "Khách hàng", value: newRequest.customerName || newRequest.requester || "—" },
+        { label: "Người tiếp nhận", value: newRequest.assignee },
+      ],
+      actionPath: "/requests",
+      actionLabel: "Xem chi tiết Yêu cầu",
+      relatedUserNames: [newRequest.assignee],
+      relatedCustomerId: newRequest.customerId,
+    });
+  }
+
   return newRequest;
 }
 
 export async function updateRequest(id: string, updates: Partial<RequestTask>): Promise<RequestTask | undefined> {
   const requests = getStoredRequests();
   const index = requests.findIndex(r => r.id === id || r.code === id);
+  const prevItem = index !== -1 ? requests[index] : undefined;
   let updatedItem: RequestTask;
 
   if (index === -1) {
@@ -449,6 +489,64 @@ export async function updateRequest(id: string, updates: Partial<RequestTask>): 
   invalidateCache('sidebar');
   invalidateCache('portal_tickets');
   invalidateCache('dashboard');
+
+  const prevAssignee = (prevItem?.assignee || "").trim();
+  const nextAssignee = (updatedItem.assignee || "").trim();
+  if (updates.assignee !== undefined && nextAssignee && nextAssignee !== prevAssignee) {
+    triggerEmailNotification({
+      eventKey: "request_assigned",
+      subject: `[JPT Phân công Yêu cầu] ${updatedItem.code} - ${updatedItem.title || ""}`,
+      headline: `Yêu cầu ${updatedItem.code} đã được gán cho ${nextAssignee}`,
+      summary: updatedItem.description || "Vui lòng kiểm tra và xử lý yêu cầu trên hệ thống.",
+      details: [
+        { label: "Mã yêu cầu", value: updatedItem.code },
+        { label: "Tiêu đề", value: updatedItem.title || "—" },
+        { label: "Khách hàng", value: updatedItem.customerName || updatedItem.requester || "—" },
+        { label: "Người tiếp nhận", value: nextAssignee },
+        { label: "Trạng thái", value: updatedItem.status || "—" },
+      ],
+      actionPath: "/requests",
+      actionLabel: "Mở danh sách Yêu cầu",
+      relatedUserNames: [nextAssignee],
+      relatedCustomerId: updatedItem.customerId,
+    });
+  }
+
+  const prevStatus = (prevItem?.status || "").toLowerCase();
+  const nextStatus = (updatedItem.status || "").toLowerCase();
+  const isNowDone =
+    nextStatus === "done" ||
+    nextStatus === "closed" ||
+    nextStatus === "completed" ||
+    nextStatus.includes("hoàn thành") ||
+    nextStatus.includes("đã đóng");
+  const wasDone =
+    prevStatus === "done" ||
+    prevStatus === "closed" ||
+    prevStatus === "completed" ||
+    prevStatus.includes("hoàn thành") ||
+    prevStatus.includes("đã đóng");
+
+  if (updates.status !== undefined && isNowDone && !wasDone) {
+    triggerEmailNotification({
+      eventKey: "request_completed",
+      subject: `[JPT Yêu cầu Hoàn thành] ${updatedItem.code} - ${updatedItem.title || ""}`,
+      headline: `Yêu cầu ${updatedItem.code} đã chuyển trạng thái: ${updatedItem.status}`,
+      summary: "Yêu cầu dịch vụ đã hoàn tất xử lý trên hệ thống JPT Helpdesk.",
+      details: [
+        { label: "Mã yêu cầu", value: updatedItem.code },
+        { label: "Tiêu đề", value: updatedItem.title || "—" },
+        { label: "Khách hàng", value: updatedItem.customerName || updatedItem.requester || "—" },
+        { label: "Người xử lý", value: updatedItem.assignee || "—" },
+        { label: "Trạng thái mới", value: updatedItem.status || "Hoàn thành" },
+      ],
+      actionPath: "/requests",
+      actionLabel: "Xem Yêu cầu",
+      relatedUserNames: [updatedItem.assignee, updatedItem.requester].filter(Boolean) as string[],
+      relatedCustomerId: updatedItem.customerId,
+    });
+  }
+
   return updatedItem;
 }
 

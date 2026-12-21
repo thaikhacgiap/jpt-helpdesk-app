@@ -1,5 +1,6 @@
 import { supabase, Ticket, TicketUpdate } from '@/lib/supabase'
 import { withCache, invalidateCache } from '@/lib/cache'
+import { triggerEmailNotification } from '@/lib/email-config'
 
 // Generate next ticket ID — format: TK-YYYYMMDD-NNN
 export async function generateNextTicketId(): Promise<string> {
@@ -195,6 +196,32 @@ export async function safeTicketInsert(payload: any): Promise<{ data: any; error
       invalidateCache('sidebar');
       invalidateCache('portal_tickets');
       invalidateCache('maintenance');
+
+      const row = Array.isArray(data) ? data[0] : data;
+      const tCode = String(row?.ticket_id || "");
+      const isMaintenanceTicket =
+        String(row?.tt_type || "").toLowerCase() === "maintenance" ||
+        tCode.toUpperCase().startsWith("BTR-");
+
+      if (!isMaintenanceTicket && row && typeof insertPayload.assigned === "string" && insertPayload.assigned.trim()) {
+        triggerEmailNotification({
+          eventKey: "ticket_assigned",
+          subject: `[JPT Ticket Assign] ${tCode} - ${row.title || "Phân công xử lý Ticket"}`,
+          headline: `Ticket ${tCode} đã được phân công xử lý`,
+          summary: `Bạn vừa được gán xử lý Ticket ${tCode}. Vui lòng kiểm tra thông tin và tiến hành khắc phục đúng cam kết SLA.`,
+          details: [
+            { label: "Mã Ticket", value: tCode || "—" },
+            { label: "Tiêu đề", value: row.title || "—" },
+            { label: "Người được Assign", value: insertPayload.assigned },
+            { label: "Mức ưu tiên / SLA", value: `${row.priority || "—"} (${row.sla || "—"})` },
+          ],
+          actionPath: `/tickets/${row.id}`,
+          actionLabel: "Mở chi tiết Ticket",
+          relatedUserNames: [insertPayload.assigned, insertPayload.following].filter(Boolean) as string[],
+          relatedCustomerId: row.customer_id,
+        });
+      }
+
       return { data, error: null };
     }
 
@@ -248,6 +275,54 @@ export async function safeTicketUpdate(dbId: string, payload: any): Promise<{ da
       invalidateCache('sidebar');
       invalidateCache('portal_tickets');
       invalidateCache('maintenance');
+
+      const row = Array.isArray(data) ? data[0] : data;
+      const tCode = String(row?.ticket_id || "");
+      const isMaintenanceTicket =
+        String(row?.tt_type || "").toLowerCase() === "maintenance" ||
+        tCode.toUpperCase().startsWith("BTR-");
+
+      if (!isMaintenanceTicket && row) {
+        if (typeof updatePayload.assigned === "string" && updatePayload.assigned.trim()) {
+          triggerEmailNotification({
+            eventKey: "ticket_assigned",
+            subject: `[JPT Ticket Assign] ${tCode} - ${row.title || "Phân công xử lý Ticket"}`,
+            headline: `Ticket ${tCode} đã được phân công xử lý`,
+            summary: `Bạn vừa được gán xử lý Ticket ${tCode}. Vui lòng kiểm tra thông tin và tiến hành khắc phục đúng cam kết SLA.`,
+            details: [
+              { label: "Mã Ticket", value: tCode || "—" },
+              { label: "Tiêu đề", value: row.title || "—" },
+              { label: "Người được Assign", value: updatePayload.assigned },
+              { label: "Người theo dõi", value: updatePayload.following || row.following || "—" },
+              { label: "Mức ưu tiên / SLA", value: `${row.priority || "—"} (${row.sla || "—"})` },
+              { label: "Trạng thái", value: row.tt_status || "In progress" },
+            ],
+            actionPath: `/tickets/${row.id}`,
+            actionLabel: "Mở chi tiết Ticket",
+            relatedUserNames: [updatePayload.assigned, updatePayload.following].filter(Boolean) as string[],
+            relatedCustomerId: row.customer_id,
+          });
+        } else if (updatePayload.tt_status) {
+          triggerEmailNotification({
+            eventKey: "ticket_status_updated",
+            subject: `[JPT Cập nhật Ticket] ${tCode} → ${updatePayload.tt_status}`,
+            headline: `Ticket ${tCode} đã cập nhật trạng thái: ${updatePayload.tt_status}`,
+            summary: `Tiến trình xử lý của Ticket ${tCode} vừa được cập nhật trên hệ thống.`,
+            details: [
+              { label: "Mã Ticket", value: tCode || "—" },
+              { label: "Tiêu đề", value: row.title || "—" },
+              { label: "Trạng thái mới", value: String(updatePayload.tt_status) },
+              { label: "Bước hiện tại", value: String(updatePayload.progress || row.progress || "—") },
+              { label: "Kỹ sư phụ trách", value: row.assigned || "—" },
+            ],
+            actionPath: `/tickets/${row.id}`,
+            actionLabel: "Xem chi tiết Ticket",
+            relatedUserNames: [row.assigned, row.following, row.creator_name].filter(Boolean) as string[],
+            relatedCustomerId: row.customer_id,
+          });
+        }
+      }
+
       return { data, error: null };
     }
 

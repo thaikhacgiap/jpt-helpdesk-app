@@ -342,6 +342,8 @@ export default function ProjectMeetingsTab({
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [isSendModalOpen, setIsSendModalOpen] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [sendingMomEmail, setSendingMomEmail] = useState(false);
+  const [momEmailResult, setMomEmailResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRef = useRef<ProjectMeeting | null>(draft);
@@ -631,7 +633,64 @@ export default function ProjectMeetingsTab({
     setDraft(updatedMeeting);
     await persistMeetings(nextMeetings, undefined, "Đã lưu & đánh dấu gửi biên bản");
     setCopiedSummary(false);
+    setMomEmailResult(null);
     setIsSendModalOpen(true);
+  };
+
+  const handleSendMomViaSystemEmail = async () => {
+    if (!draft) return;
+    setSendingMomEmail(true);
+    setMomEmailResult(null);
+    try {
+      const res = await fetch("/api/email/notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventKey: "project_mom_report_sent",
+          subject: `[Biên bản họp] ${draft.code} - ${draft.title} (${project.code})`,
+          headline: `Biên bản họp dự án: ${draft.title}`,
+          summary: buildPlainSummary(draft),
+          details: [
+            { label: "Số biên bản", value: draft.code },
+            { label: "Dự án", value: `${project.code} - ${project.name}` },
+            { label: "Thời gian", value: draft.dateTime || "—" },
+            { label: "Địa điểm / Link", value: draft.location || "—" },
+            { label: "Chủ trì / Thư ký", value: `${draft.chair || "—"} / ${draft.secretary || "—"}` },
+            { label: "Số Action items", value: `${draft.actionItems.length} công việc` },
+          ],
+          actionPath: `/projects/${project.id}`,
+          actionLabel: "Mở tab Họp dự án",
+          relatedUserNames: [
+            project.manager,
+            draft.chair,
+            draft.secretary,
+            ...draft.attendees.map((a) => a.name),
+            ...draft.actionItems.map((a) => a.owner),
+          ].filter(Boolean),
+          extraRecipients: matchedAttendeeEmails,
+          origin: typeof window !== "undefined" ? window.location.origin : "",
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setMomEmailResult({
+          success: true,
+          message: `Đã gửi Biên bản họp từ techsupport@jprotech.vn tới ${data.recipients?.length || 0} người nhận.`,
+        });
+      } else {
+        setMomEmailResult({
+          success: false,
+          message: data.reason || data.error || "Chưa gửi được email (kiểm tra cấu hình SMTP trong Setting).",
+        });
+      }
+    } catch (err: unknown) {
+      setMomEmailResult({
+        success: false,
+        message: err instanceof Error ? err.message : "Lỗi gửi email biên bản họp.",
+      });
+    } finally {
+      setSendingMomEmail(false);
+    }
   };
 
   const handlePrintPdf = () => {
@@ -1877,6 +1936,17 @@ export default function ProjectMeetingsTab({
                     </span>
                   </div>
                 )}
+                {momEmailResult && (
+                  <div
+                    className={`mt-2 p-2.5 rounded-lg text-xs border ${
+                      momEmailResult.success
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                        : "bg-red-50 border-red-200 text-red-700"
+                    }`}
+                  >
+                    {momEmailResult.message}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-1">
@@ -1886,10 +1956,10 @@ export default function ProjectMeetingsTab({
                     navigator.clipboard?.writeText(buildPlainSummary(draft));
                     setCopiedSummary(true);
                   }}
-                  className="flex-1 h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   {copiedSummary ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-                  <span>{copiedSummary ? "Đã sao chép nội dung" : "Sao chép nội dung"}</span>
+                  <span>{copiedSummary ? "Đã sao chép" : "Sao chép"}</span>
                 </button>
 
                 <a
@@ -1898,11 +1968,21 @@ export default function ProjectMeetingsTab({
                   )}?subject=${encodeURIComponent(
                     `[Biên bản họp] ${draft.code} - ${draft.title}`
                   )}&body=${encodeURIComponent(buildPlainSummary(draft))}`}
-                  className="flex-1 h-9 px-3 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] text-white text-sm font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <Mail size={14} />
-                  <span>Mở Email gửi ngay</span>
+                  <span>Ứng dụng Mail</span>
                 </a>
+
+                <button
+                  type="button"
+                  onClick={handleSendMomViaSystemEmail}
+                  disabled={sendingMomEmail}
+                  className="flex-1 h-9 px-3 rounded-xl bg-[#1f4fd1] hover:bg-[#163a9c] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Send size={14} />
+                  <span>{sendingMomEmail ? "Đang gửi..." : "Gửi qua Email hệ thống"}</span>
+                </button>
 
                 <button
                   type="button"
@@ -1910,7 +1990,7 @@ export default function ProjectMeetingsTab({
                     setIsSendModalOpen(false);
                     setIsPreviewModalOpen(true);
                   }}
-                  className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <FileDown size={14} />
                   <span>Xuất PDF</span>

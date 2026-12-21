@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { 
   fetchGroups, 
   createGroup, 
@@ -9,6 +10,18 @@ import {
   fetchUsers, 
   UserGroup 
 } from "@/lib/auth-operations";
+import {
+  EMAIL_NOTIFICATION_EVENTS,
+  EMAIL_MODULES_ORDER,
+  EmailEventKey,
+  EmailNotificationScope,
+  GroupEmailRuleMap,
+  AllGroupEmailPermissions,
+  buildDefaultGroupEmailRules,
+  normalizeGroupEmailRules,
+  fetchAllGroupEmailPermissions,
+  saveGroupEmailPermissions,
+} from "@/lib/email-config";
 import { 
   Plus, 
   Settings, 
@@ -19,7 +32,13 @@ import {
   X, 
   Save, 
   Info,
-  Edit2
+  Edit2,
+  Mail,
+  Bell,
+  Clock,
+  Zap,
+  RotateCcw,
+  ExternalLink
 } from "lucide-react";
 
 export const SYSTEM_MENUS = [
@@ -27,7 +46,7 @@ export const SYSTEM_MENUS = [
   { path: "/requests", label: "Yêu cầu (Danh sách & Phân công)" },
   { path: "/tickets", label: "Quản lý Ticket (Xử lý vé hỗ trợ)" },
   { path: "/maintenance", label: "Dịch vụ Bảo trì (Kế hoạch định kỳ)" },
-  { path: "/projects", label: "Triển khai Dự án (Plan & Gantt)" },
+  { path: "/projects", label: "Triển khai Dự án (Plan & Dashboard)" },
   { path: "/customers", label: "Khách hàng (Danh sách đối tác)" },
   { path: "/contacts", label: "Liên hệ (Danh bạ khách hàng)" },
   { path: "/nhan-su", label: "Nhân sự (Quản lý nội bộ)" },
@@ -51,8 +70,11 @@ export default function GroupPermissions() {
   const [users, setUsers] = useState<any[]>([]);
   const [activeGroup, setActiveGroup] = useState<UserGroup | null>(null);
   
-  // Selected Group Permissions
+  // Selected Group Permissions & Email Rules
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
+  const [allEmailPerms, setAllEmailPerms] = useState<AllGroupEmailPermissions>({});
+  const [selectedEmailRules, setSelectedEmailRules] = useState<GroupEmailRuleMap | null>(null);
+  const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   // Group Create/Edit Modal
@@ -67,14 +89,16 @@ export default function GroupPermissions() {
   const [modalError, setModalError] = useState("");
 
   // Load Data
-  const loadData = async () => {
+  const loadData = async (forceRefresh = false) => {
     try {
-      const [loadedGroups, loadedUsers] = await Promise.all([
-        fetchGroups(),
-        fetchUsers()
+      const [loadedGroups, loadedUsers, loadedEmailPerms] = await Promise.all([
+        fetchGroups(forceRefresh),
+        fetchUsers(forceRefresh),
+        fetchAllGroupEmailPermissions(forceRefresh)
       ]);
       setGroups(loadedGroups);
       setUsers(loadedUsers);
+      setAllEmailPerms(loadedEmailPerms);
       
       // Maintain active group selection or default to first
       if (loadedGroups.length > 0) {
@@ -83,11 +107,15 @@ export default function GroupPermissions() {
           if (found) {
             setActiveGroup(found);
             setSelectedPermissions(found.permissions);
+            setSelectedEmailRules(normalizeGroupEmailRules(loadedEmailPerms[found.id], found.role));
             return;
           }
         }
         setActiveGroup(loadedGroups[0]);
         setSelectedPermissions(loadedGroups[0].permissions);
+        setSelectedEmailRules(
+          normalizeGroupEmailRules(loadedEmailPerms[loadedGroups[0].id], loadedGroups[0].role)
+        );
       }
     } catch (err) {
       console.error("Error loading settings data:", err);
@@ -101,6 +129,7 @@ export default function GroupPermissions() {
   const handleSelectGroup = (group: UserGroup) => {
     setActiveGroup(group);
     setSelectedPermissions(group.permissions);
+    setSelectedEmailRules(normalizeGroupEmailRules(allEmailPerms[group.id], group.role));
     setSaveSuccess(false);
   };
 
@@ -115,23 +144,71 @@ export default function GroupPermissions() {
     });
   };
 
+  const handleEmailEventToggle = (key: EmailEventKey) => {
+    setSaveSuccess(false);
+    setSelectedEmailRules((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [key]: { ...prev[key], enabled: !prev[key].enabled },
+      };
+    });
+  };
+
+  const handleEmailScopeChange = (key: EmailEventKey, scope: EmailNotificationScope) => {
+    setSaveSuccess(false);
+    setSelectedEmailRules((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [key]: { ...prev[key], scope },
+      };
+    });
+  };
+
+  const handleEmailBulkAction = (mode: "all" | "none" | "default") => {
+    if (!activeGroup) return;
+    setSaveSuccess(false);
+    if (mode === "default") {
+      setSelectedEmailRules(buildDefaultGroupEmailRules(activeGroup.role));
+      return;
+    }
+    setSelectedEmailRules((prev) => {
+      const base = prev || buildDefaultGroupEmailRules(activeGroup.role);
+      const next = { ...base };
+      EMAIL_NOTIFICATION_EVENTS.forEach((ev) => {
+        next[ev.key] = { ...base[ev.key], enabled: mode === "all" };
+      });
+      return next;
+    });
+  };
+
   const handleSavePermissions = async () => {
     if (!activeGroup) return;
-    
+    setSaving(true);
     try {
-      const result = await updateGroup(activeGroup.id, {
-        permissions: selectedPermissions
-      });
+      const tasks: Promise<{ success: boolean; error?: string }>[] = [];
+      if (activeGroup.role !== "Admin") {
+        tasks.push(updateGroup(activeGroup.id, { permissions: selectedPermissions }));
+      }
+      if (selectedEmailRules) {
+        tasks.push(saveGroupEmailPermissions(activeGroup.id, selectedEmailRules));
+      }
 
-      if (result.success) {
+      const results = await Promise.all(tasks);
+      const failed = results.find((r) => !r.success);
+
+      if (!failed) {
         setSaveSuccess(true);
-        await loadData();
+        await loadData(true);
         setTimeout(() => setSaveSuccess(false), 3000);
       } else {
-        alert(result.error);
+        alert(failed.error || "Không thể lưu cấu hình quyền.");
       }
     } catch (err) {
       alert("Lỗi hệ thống khi lưu cấu hình quyền.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -335,10 +412,11 @@ export default function GroupPermissions() {
                 <button
                   type="button"
                   onClick={handleSavePermissions}
-                  className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer shrink-0"
+                  disabled={saving}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer shrink-0"
                 >
                   <Save size={13} />
-                  <span>Lưu cấu hình quyền</span>
+                  <span>{saving ? "Đang lưu..." : "Lưu cấu hình quyền"}</span>
                 </button>
               </div>
 
@@ -390,6 +468,164 @@ export default function GroupPermissions() {
                   </div>
                 )}
               </div>
+              {/* Email Notification Permissions Section */}
+              {selectedEmailRules && (
+                <div className="pt-5 border-t border-slate-100 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-700 font-bold uppercase tracking-wider">
+                        <Mail size={14} className="text-blue-600" />
+                        <span>Cấu hình nhận Email thông báo</span>
+                        <span className="ml-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-bold normal-case">
+                          {Object.values(selectedEmailRules).filter((r) => r.enabled).length}/
+                          {EMAIL_NOTIFICATION_EVENTS.length} sự kiện bật
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Hệ thống gửi email tự động từ <b>techsupport@jprotech.vn</b> tới các thành viên thuộc nhóm này theo các sự kiện được tích chọn.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleEmailBulkAction("all")}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Bật tất cả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEmailBulkAction("none")}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                      >
+                        Tắt tất cả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEmailBulkAction("default")}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                        title="Khôi phục gợi ý mặc định theo vai trò"
+                      >
+                        <RotateCcw size={11} />
+                        <span>Mặc định</span>
+                      </button>
+                      <Link
+                        href="/settings?tab=email"
+                        className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-50 text-[11px] font-semibold text-blue-700 inline-flex items-center gap-1"
+                      >
+                        <span>Cấu hình SMTP</span>
+                        <ExternalLink size={11} />
+                      </Link>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {EMAIL_MODULES_ORDER.map((moduleName) => {
+                      const moduleEvents = EMAIL_NOTIFICATION_EVENTS.filter(
+                        (e) => e.module === moduleName
+                      );
+                      const enabledInModule = moduleEvents.filter(
+                        (e) => selectedEmailRules[e.key]?.enabled
+                      ).length;
+
+                      return (
+                        <div
+                          key={moduleName}
+                          className="border border-slate-200/80 rounded-xl overflow-hidden"
+                        >
+                          <div className="px-3.5 py-2 bg-slate-50/90 border-b border-slate-200/70 flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                              <Bell size={12} className="text-blue-600" />
+                              {moduleName}
+                            </span>
+                            <span className="text-[11px] text-slate-500 font-medium">
+                              {enabledInModule}/{moduleEvents.length} đang bật
+                            </span>
+                          </div>
+
+                          <div className="divide-y divide-slate-100">
+                            {moduleEvents.map((ev) => {
+                              const rule = selectedEmailRules[ev.key] || {
+                                enabled: false,
+                                scope: "all" as EmailNotificationScope,
+                              };
+                              return (
+                                <div
+                                  key={ev.key}
+                                  className={`px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${
+                                    rule.enabled ? "bg-blue-50/20" : "bg-white hover:bg-slate-50/40"
+                                  }`}
+                                >
+                                  <label className="flex items-start gap-2.5 cursor-pointer select-none flex-1 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={rule.enabled}
+                                      onChange={() => handleEmailEventToggle(ev.key)}
+                                      className="mt-0.5 w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span
+                                          className={`text-xs font-semibold ${
+                                            rule.enabled ? "text-slate-900" : "text-slate-600"
+                                          }`}
+                                        >
+                                          {ev.label}
+                                        </span>
+                                        <span
+                                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                            ev.triggerType === "instant"
+                                              ? "bg-emerald-50 text-emerald-700"
+                                              : "bg-amber-50 text-amber-700"
+                                          }`}
+                                        >
+                                          {ev.triggerType === "instant" ? (
+                                            <>
+                                              <Zap size={9} /> Tức thì
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Clock size={9} /> Định kỳ
+                                            </>
+                                          )}
+                                        </span>
+                                      </div>
+                                      <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                        {ev.description}
+                                      </p>
+                                    </div>
+                                  </label>
+
+                                  {ev.supportsScope && (
+                                    <div className="pl-6 sm:pl-0 shrink-0">
+                                      <select
+                                        value={rule.scope}
+                                        disabled={!rule.enabled}
+                                        onChange={(e) =>
+                                          handleEmailScopeChange(
+                                            ev.key,
+                                            e.target.value as EmailNotificationScope
+                                          )
+                                        }
+                                        className="px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-blue-500 cursor-pointer"
+                                        title="Phạm vi nhận email cho sự kiện này"
+                                      >
+                                        <option value="all">Nhận tất cả</option>
+                                        <option value="assigned">Chỉ việc liên quan</option>
+                                      </select>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="bg-white rounded-2xl border border-slate-200/60 shadow-xs p-12 text-center text-slate-400">

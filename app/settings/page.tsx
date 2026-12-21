@@ -24,8 +24,10 @@ import {
   Lock,
   ExternalLink,
   Server,
-  CloudCheck
+  CloudCheck,
+  Mail
 } from "lucide-react";
+import EmailSmtpSettings from "@/components/system/email-smtp-settings";
 import { 
   StorageConfig, 
   DEFAULT_STORAGE_CONFIG, 
@@ -43,7 +45,7 @@ const SYSTEM_NAV_TABS = [
 export default function SettingsPage() {
   const [currentUser, setCurrentUser] = useState<UserSession | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<"storage" | "logs">("storage");
+  const [activeTab, setActiveTab] = useState<"storage" | "email" | "logs">("storage");
   const [logs, setLogs] = useState<OperationLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [searchLogQuery, setSearchLogQuery] = useState("");
@@ -56,11 +58,17 @@ export default function SettingsPage() {
   const [storageSaveSuccess, setStorageSaveSuccess] = useState(false);
   const [driveTestResult, setDriveTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
-  // Load current user
+  // Load current user & optional URL tab param
   useEffect(() => {
     const user = getCurrentUser();
     setCurrentUser(user);
     setCheckingAuth(false);
+    if (typeof window !== "undefined") {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (tab === "email" || tab === "logs" || tab === "storage") {
+        setActiveTab(tab);
+      }
+    }
   }, []);
 
   // Initial load
@@ -222,6 +230,18 @@ export default function SettingsPage() {
         >
           <HardDrive size={15} />
           <span>Cấu hình Lưu trữ (Google Drive Email Riêng)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("email")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all cursor-pointer ${
+            activeTab === "email" 
+              ? "border-blue-600 text-blue-600 font-extrabold" 
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          <Mail size={15} />
+          <span>Cấu hình Email (Gmail SMTP)</span>
         </button>
         <button
           type="button"
@@ -790,6 +810,9 @@ export default function SettingsPage() {
           </div>
         )}
         
+        {/* TAB: EMAIL SMTP CONFIGURATION */}
+        {activeTab === "email" && <EmailSmtpSettings />}
+
       </div>
     </MainLayout>
   );

@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { invalidateCache } from "@/lib/cache";
+import { triggerEmailNotification } from "@/lib/email-config";
 import MainLayout from "@/components/layout/main-layout";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { 
@@ -995,6 +996,7 @@ export default function MaintenanceDetailPage() {
 
   // Handle cycle status manual selection ("Đang kế hoạch" | "Đang thực hiện" | "Hoàn thành")
   const handleCycleStatusChange = async (newStatus: CycleStatus) => {
+    const prevStatus = cycleMeta[activeCycle]?.status;
     const updatedMeta: { [key: string]: CycleMetaItem } = {
       ...cycleMeta,
       [activeCycle]: {
@@ -1004,6 +1006,27 @@ export default function MaintenanceDetailPage() {
     };
     setCycleMeta(updatedMeta);
     await savePlanData(cycleTaskLists, cycleRecs, config, updatedMeta);
+
+    if (newStatus === "Hoàn thành" && prevStatus !== "Hoàn thành" && plan) {
+      const custName = plan.customer?.name || plan.customer_name || "—";
+      triggerEmailNotification({
+        eventKey: "maintenance_completed",
+        subject: `[JPT Bảo trì Hoàn thành] ${plan.ticket_id} - Lần ${activeCycle} (${custName})`,
+        headline: `Hoàn thành đợt bảo trì Lần ${activeCycle} - ${plan.ticket_id}`,
+        summary: `Đợt bảo trì Lần ${activeCycle} cho khách hàng ${custName} đã được đánh dấu Hoàn thành trên hệ thống.`,
+        details: [
+          { label: "Mã bảo trì", value: plan.ticket_id || "—" },
+          { label: "Khách hàng", value: custName },
+          { label: "Kế hoạch", value: plan.title || "—" },
+          { label: "Đợt bảo trì", value: `Lần ${activeCycle}` },
+          { label: "Trạng thái", value: "Hoàn thành" },
+        ],
+        actionPath: `/maintenance/${plan.id}`,
+        actionLabel: "Xem chi tiết Bảo trì",
+        relatedUserNames: [plan.assigned, plan.following, plan.creator_name].filter(Boolean) as string[],
+        relatedCustomerId: plan.customer_id,
+      });
+    }
   };
 
   // Handle frequency and main start date changes
