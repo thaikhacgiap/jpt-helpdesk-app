@@ -3700,23 +3700,23 @@ export default function ProjectDetailPage() {
             <span className="text-[11px] font-mono font-bold text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-md shrink-0">
               {project.code}
             </span>
-            <h1
-              className="text-[15px] sm:text-base font-extrabold text-slate-900 tracking-tight leading-tight truncate"
-              title={project.name}
-            >
-              {project.name}
-            </h1>
             {project.customer && (
               <>
-                <span className="hidden xl:inline text-slate-300 shrink-0">·</span>
                 <span
-                  className="hidden xl:inline text-xs font-medium text-slate-500 truncate max-w-[260px]"
+                  className="hidden md:inline text-xs font-medium text-slate-500 truncate max-w-[260px]"
                   title={project.customer}
                 >
                   {project.customer}
                 </span>
+                <span className="hidden md:inline text-slate-300 shrink-0">·</span>
               </>
             )}
+            <h1
+              className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight leading-tight truncate"
+              title={project.name}
+            >
+              {project.name}
+            </h1>
           </div>
 
           {/* Right Controllers */}
