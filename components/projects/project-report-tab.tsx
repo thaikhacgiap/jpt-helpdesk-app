@@ -20,9 +20,16 @@ import {
   Calendar,
   FolderKanban,
   Trash2,
+  Award,
+  BarChart3,
+  PieChart as PieChartIcon,
+  CheckCircle2,
+  Clock,
+  FileCheck2,
+  Users,
 } from "lucide-react";
 
-export type ReportMode = "week" | "month" | "overall";
+export type ReportMode = "week" | "month" | "overall" | "summary";
 
 interface ReportSigner {
   id: string;
@@ -45,6 +52,12 @@ interface ResolvedReportTask {
   endDate: Date | null;
   startStr: string;
   endStr: string;
+  planStartDate: Date | null;
+  planEndDate: Date | null;
+  planStartStr: string;
+  planEndStr: string;
+  leafTotal: number;
+  leafCompleted: number;
   progress: number;
   statusLabel: "Hoàn thành" | "Đang làm" | "Chưa bắt đầu";
 }
@@ -203,35 +216,60 @@ function buildResolvedPlanTasks(tasks: ProjectTask[]): ResolvedReportTask[] {
     stack.push({ idx: i, depth: d });
   }
 
-  // Bottom-up rollup for dates and progress
+  // Bottom-up rollup for actual dates, plan dates, leaf counts, and progress
   const effectiveStart: (Date | null)[] = new Array(tasks.length).fill(null);
   const effectiveEnd: (Date | null)[] = new Array(tasks.length).fill(null);
+  const effectivePlanStart: (Date | null)[] = new Array(tasks.length).fill(null);
+  const effectivePlanEnd: (Date | null)[] = new Array(tasks.length).fill(null);
   const effectiveProgress: number[] = new Array(tasks.length).fill(0);
+  const leafTotalArr: number[] = new Array(tasks.length).fill(0);
+  const leafCompletedArr: number[] = new Array(tasks.length).fill(0);
 
   for (let i = tasks.length - 1; i >= 0; i--) {
     const t = tasks[i];
     const children = childrenMap[i];
     const ownStart = parseTaskDate(t.actualStartDate);
     const ownEnd = parseTaskDate(t.actualEndDate);
+    const ownPlanStart = parseTaskDate(t.startDate);
+    const ownPlanEnd = parseTaskDate(t.endDate);
 
     if (children.length === 0) {
       effectiveStart[i] = ownStart;
       effectiveEnd[i] = ownEnd;
-      effectiveProgress[i] = normalizeTaskProgress(t);
+      effectivePlanStart[i] = ownPlanStart;
+      effectivePlanEnd[i] = ownPlanEnd;
+      const prog = normalizeTaskProgress(t);
+      effectiveProgress[i] = prog;
+      leafTotalArr[i] = 1;
+      leafCompletedArr[i] = prog >= 100 || t.status === "Completed" ? 1 : 0;
     } else {
       let minStart: Date | null = null;
       let maxEnd: Date | null = null;
+      let minPlanStart: Date | null = null;
+      let maxPlanEnd: Date | null = null;
       let sumProg = 0;
+      let lTotal = 0;
+      let lDone = 0;
       for (const cIdx of children) {
         const cs = effectiveStart[cIdx];
         const ce = effectiveEnd[cIdx];
+        const ps = effectivePlanStart[cIdx];
+        const pe = effectivePlanEnd[cIdx];
         if (cs && (!minStart || cs.getTime() < minStart.getTime())) minStart = cs;
         if (ce && (!maxEnd || ce.getTime() > maxEnd.getTime())) maxEnd = ce;
+        if (ps && (!minPlanStart || ps.getTime() < minPlanStart.getTime())) minPlanStart = ps;
+        if (pe && (!maxPlanEnd || pe.getTime() > maxPlanEnd.getTime())) maxPlanEnd = pe;
         sumProg += effectiveProgress[cIdx];
+        lTotal += leafTotalArr[cIdx];
+        lDone += leafCompletedArr[cIdx];
       }
       effectiveStart[i] = minStart || ownStart;
       effectiveEnd[i] = maxEnd || ownEnd;
+      effectivePlanStart[i] = minPlanStart || ownPlanStart;
+      effectivePlanEnd[i] = maxPlanEnd || ownPlanEnd;
       effectiveProgress[i] = Math.round(sumProg / children.length);
+      leafTotalArr[i] = lTotal;
+      leafCompletedArr[i] = lDone;
     }
   }
 
@@ -242,6 +280,8 @@ function buildResolvedPlanTasks(tasks: ProjectTask[]): ResolvedReportTask[] {
     const prog = effectiveProgress[i];
     const sDate = effectiveStart[i];
     const eDate = effectiveEnd[i];
+    const pStart = effectivePlanStart[i];
+    const pEnd = effectivePlanEnd[i];
     const code =
       t.taskIndex && String(t.taskIndex).trim()
         ? String(t.taskIndex).trim()
@@ -260,6 +300,12 @@ function buildResolvedPlanTasks(tasks: ProjectTask[]): ResolvedReportTask[] {
       endDate: eDate,
       startStr: formatDayMonth(sDate),
       endStr: formatDayMonth(eDate),
+      planStartDate: pStart,
+      planEndDate: pEnd,
+      planStartStr: formatDayMonth(pStart),
+      planEndStr: formatDayMonth(pEnd),
+      leafTotal: leafTotalArr[i],
+      leafCompleted: leafCompletedArr[i],
       progress: prog,
       statusLabel: resolveStatusLabel(prog, t.status, hasChildren),
     };
@@ -546,6 +592,395 @@ function buildOfficialReportHtml(params: ExportReportParams): string {
 </html>`;
 }
 
+interface SummaryAssigneeStat {
+  name: string;
+  total: number;
+  completed: number;
+  inProgress: number;
+  notStarted: number;
+  rate: number;
+}
+
+interface SummaryReportPdfParams {
+  reportCode: string;
+  project: Project;
+  periodLabel: string;
+  authorName: string;
+  createdDateStr: string;
+  overallProgress: number;
+  phaseCount: number;
+  completedPhaseCount: number;
+  mainTaskCount: number;
+  completedMainCount: number;
+  leafTotal: number;
+  leafCompleted: number;
+  leafInProgress: number;
+  leafNotStarted: number;
+  onTimeCount: number;
+  lateCount: number;
+  phases: ResolvedReportTask[];
+  phaseAndMainRows: ResolvedReportTask[];
+  assigneeStats: SummaryAssigneeStat[];
+  resultText: string;
+  lessonsText: string;
+  conclusionText: string;
+  includeHeaderImg: boolean;
+  includeSignatures: boolean;
+  activeSigners: ReportSigner[];
+  origin: string;
+}
+
+function buildSummaryReportHtml(params: SummaryReportPdfParams): string {
+  const {
+    reportCode,
+    project,
+    periodLabel,
+    authorName,
+    createdDateStr,
+    overallProgress,
+    phaseCount,
+    completedPhaseCount,
+    mainTaskCount,
+    completedMainCount,
+    leafTotal,
+    leafCompleted,
+    leafInProgress,
+    leafNotStarted,
+    onTimeCount,
+    lateCount,
+    phases,
+    phaseAndMainRows,
+    assigneeStats,
+    resultText,
+    lessonsText,
+    conclusionText,
+    includeHeaderImg,
+    includeSignatures,
+    activeSigners,
+    origin,
+  } = params;
+
+  const headerImgSrc = `${origin}/jpt-mom-header.png`;
+
+  // Inline SVG Donut chart for PDF
+  const r = 44;
+  const c = 2 * Math.PI * r;
+  const safeTotal = Math.max(1, leafTotal);
+  const doneLen = (leafCompleted / safeTotal) * c;
+  const progLen = (leafInProgress / safeTotal) * c;
+  const todoLen = Math.max(0, c - doneLen - progLen);
+  const donePct = Math.round((leafCompleted / safeTotal) * 100);
+  const progPct = Math.round((leafInProgress / safeTotal) * 100);
+  const todoPct = Math.max(0, 100 - donePct - progPct);
+
+  const donutSvg = `
+    <svg width="116" height="116" viewBox="0 0 116 116" style="display:block;shrink:0;">
+      <circle cx="58" cy="58" r="${r}" fill="none" stroke="#e5e7eb" stroke-width="14" />
+      ${doneLen > 0 ? `<circle cx="58" cy="58" r="${r}" fill="none" stroke="#10b981" stroke-width="14" stroke-dasharray="${doneLen} ${c}" transform="rotate(-90 58 58)" />` : ""}
+      ${progLen > 0 ? `<circle cx="58" cy="58" r="${r}" fill="none" stroke="#1f4fd1" stroke-width="14" stroke-dasharray="${progLen} ${c}" stroke-dashoffset="${-doneLen}" transform="rotate(-90 58 58)" />` : ""}
+      ${todoLen > 0 ? `<circle cx="58" cy="58" r="${r}" fill="none" stroke="#cbd5e1" stroke-width="14" stroke-dasharray="${todoLen} ${c}" stroke-dashoffset="${-(doneLen + progLen)}" transform="rotate(-90 58 58)" />` : ""}
+      <text x="58" y="55" text-anchor="middle" font-family="Times New Roman, serif" font-size="18" font-weight="700" fill="#111">${overallProgress}%</text>
+      <text x="58" y="70" text-anchor="middle" font-family="Times New Roman, serif" font-size="9" fill="#555">Hoàn thành</text>
+    </svg>`;
+
+  const phaseBarsHtml =
+    phases.length > 0
+      ? phases
+          .map((ph) => {
+            const barColor = ph.progress >= 100 ? "#10b981" : ph.progress > 0 ? "#1f4fd1" : "#94a3b8";
+            return `<div style="margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
+                <span style="font-weight:700;max-width:78%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ph.code)} ${escapeHtml(ph.title)}</span>
+                <span style="font-weight:700;">${ph.progress}% (${ph.leafCompleted}/${ph.leafTotal})</span>
+              </div>
+              <div style="height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden;">
+                <div style="height:100%;width:${ph.progress}%;background:${barColor};"></div>
+              </div>
+            </div>`;
+          })
+          .join("")
+      : `<div style="font-size:11px;color:#666;font-style:italic;">Chưa phân chia Phase trong kế hoạch.</div>`;
+
+  const assigneeRowsHtml =
+    assigneeStats.length > 0
+      ? `<div style="margin-top:8px;border:1px solid #cbd5e1;padding:8px 10px;border-radius:4px;page-break-inside:avoid;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Phân bổ hoàn thành theo Nhân sự phụ trách (Top ${assigneeStats.length})</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;">
+            ${assigneeStats
+              .map((st) => {
+                const wDone = st.total > 0 ? Math.round((st.completed / st.total) * 100) : 0;
+                const wProg = st.total > 0 ? Math.round((st.inProgress / st.total) * 100) : 0;
+                return `<div>
+                  <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
+                    <span><b>${escapeHtml(st.name)}</b></span>
+                    <span>${st.completed}/${st.total} (${st.rate}%)</span>
+                  </div>
+                  <div style="height:7px;background:#e5e7eb;border-radius:3px;overflow:hidden;display:flex;">
+                    <div style="height:100%;width:${wDone}%;background:#10b981;"></div>
+                    <div style="height:100%;width:${wProg}%;background:#1f4fd1;"></div>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
+  const phaseMainTableRows =
+    phaseAndMainRows.length > 0
+      ? phaseAndMainRows
+          .map((row) => {
+            const isPhase = row.depth === 1;
+            const cellStyle = isPhase
+              ? "border:1px solid #888;padding:3px 6px;text-align:left;vertical-align:top;font-weight:700;background:#e8eefc;"
+              : "border:1px solid #888;padding:3px 6px;text-align:left;vertical-align:top;";
+            const titleHtml = isPhase
+              ? escapeHtml(row.title)
+              : `<span style="display:inline-block;padding-left:14px;">${escapeHtml(row.title)}</span>`;
+            const planRange =
+              row.planStartStr || row.planEndStr
+                ? `${row.planStartStr || "?"}–${row.planEndStr || "?"}`
+                : "—";
+            const actualRange =
+              row.startStr || row.endStr
+                ? `${row.startStr || "?"}–${row.endStr || "?"}`
+                : "—";
+
+            return `<tr>
+              <td style="${cellStyle}">${escapeHtml(row.code)}</td>
+              <td style="${cellStyle}">${titleHtml}</td>
+              <td style="${cellStyle}">${escapeHtml(row.assignee || "—")}</td>
+              <td style="${cellStyle}">${escapeHtml(planRange)}</td>
+              <td style="${cellStyle}">${escapeHtml(actualRange)}</td>
+              <td style="${cellStyle};text-align:center;">${row.leafCompleted}/${row.leafTotal}</td>
+              <td style="${cellStyle};text-align:center;">${row.progress}%</td>
+              <td style="${cellStyle}">${escapeHtml(row.statusLabel)}</td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="8" style="border:1px solid #888;padding:8px 6px;text-align:center;color:#666;font-style:italic;">(Chưa có Phase / Main task trong bảng kế hoạch)</td></tr>`;
+
+  const formatConclusionBlock = (text: string, fallback: string) =>
+    text.trim()
+      ? escapeHtml(text.trim())
+      : `<span style="color:#666;font-style:italic;">${escapeHtml(fallback)}</span>`;
+
+  const signaturesHtml =
+    includeSignatures && activeSigners.length > 0
+      ? `<div style="display:grid;grid-template-columns:repeat(${activeSigners.length}, 1fr);gap:12px;text-align:center;margin-top:16px;min-height:95px;font-size:13px;page-break-inside:avoid;">
+          ${activeSigners
+            .map(
+              (s) => `<div style="display:flex;flex-direction:column;justify-content:space-between;min-height:90px;">
+                <div><b>${escapeHtml(s.label)}</b></div>
+                <div style="margin-top:52px;">${escapeHtml(s.name)}</div>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const projPlanDates =
+    project.startDate || project.endDate
+      ? `${formatFullDate(parseTaskDate(project.startDate)) || "—"} – ${formatFullDate(parseTaskDate(project.endDate)) || "—"}`
+      : periodLabel;
+
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Báo cáo tổng kết dự án - ${escapeHtml(reportCode)}</title>
+<style>
+  @page { size: A4; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #fff;
+    color: #111;
+    font-family: 'Times New Roman', Times, serif;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .page {
+    width: 794px;
+    max-width: 100%;
+    min-height: 1040px;
+    margin: 0 auto;
+    padding: 34px 42px;
+    background: #fff;
+    color: #111;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 11.5px;
+  }
+  th {
+    border: 1px solid #888;
+    padding: 3px 6px;
+    text-align: left;
+    vertical-align: top;
+    font-weight: 700;
+    background: #eee;
+  }
+  td {
+    border: 1px solid #888;
+    padding: 3px 6px;
+    text-align: left;
+    vertical-align: top;
+    word-wrap: break-word;
+  }
+  h1 {
+    margin: 4px 0 0;
+    font-size: 20px;
+    text-align: center;
+    font-weight: 700;
+  }
+  h2 {
+    margin: 8px 0 2px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  h3 {
+    margin: 5px 0 2px;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  @media print {
+    body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .page { width: auto; min-height: auto; padding: 0; margin: 0; }
+    tr { page-break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    ${
+      includeHeaderImg
+        ? `<img id="jpt-report-header-img" src="${headerImgSrc}" alt="Công ty Cổ phần Công nghệ JProTech" style="display:block;width:100%;height:auto;" />`
+        : ""
+    }
+    <div style="text-align:right;font-size:12px;">Số: ${escapeHtml(reportCode)}</div>
+    <h1>BÁO CÁO TỔNG KẾT DỰ ÁN</h1>
+    <div style="text-align:center;font-size:13px;margin-bottom:2px;">Tổng hợp kết quả triển khai, biểu đồ tiến độ, các Phase &amp; Main task và kết luận dự án</div>
+
+    <table>
+      <colgroup>
+        <col style="width:18%" />
+        <col style="width:32%" />
+        <col style="width:18%" />
+        <col style="width:32%" />
+      </colgroup>
+      <tr>
+        <th>Tên dự án</th>
+        <td><b>${escapeHtml(project.name)}</b></td>
+        <th>Mã dự án / HĐ</th>
+        <td>${escapeHtml(project.code)}${project.contractNo ? ` · ${escapeHtml(project.contractNo)}` : ""}</td>
+      </tr>
+      <tr>
+        <th>Khách hàng</th>
+        <td>${escapeHtml(project.customer || "—")}</td>
+        <th>Chủ nhiệm (PM)</th>
+        <td>${escapeHtml(project.manager || "—")}</td>
+      </tr>
+      <tr>
+        <th>Thời gian dự án</th>
+        <td>${escapeHtml(projPlanDates)}</td>
+        <th>Người lập / Ngày</th>
+        <td>${escapeHtml(authorName)} (${escapeHtml(createdDateStr)})</td>
+      </tr>
+    </table>
+
+    <h2>1. Tổng quan kết quả thực hiện</h2>
+    <table>
+      <colgroup>
+        <col style="width:17%" />
+        <col style="width:17%" />
+        <col style="width:17%" />
+        <col style="width:17%" />
+        <col style="width:16%" />
+        <col style="width:16%" />
+      </colgroup>
+      <tr>
+        <th>Tiến độ tổng</th>
+        <th>Số Phase</th>
+        <th>Số Main task</th>
+        <th>Hạng mục chi tiết</th>
+        <th>Đúng hạn / Trễ</th>
+        <th>Tài liệu / Rủi ro</th>
+      </tr>
+      <tr>
+        <td><b>${overallProgress}%</b></td>
+        <td>${completedPhaseCount}/${phaseCount} hoàn thành</td>
+        <td>${completedMainCount}/${mainTaskCount} hoàn thành</td>
+        <td>${leafCompleted}/${leafTotal} (${donePct}%)</td>
+        <td>${onTimeCount} đúng / ${lateCount} trễ</td>
+        <td>${project.documents?.length || 0} TL · ${(project.risks || []).filter((rk) => rk.status === "Đã xử lý").length}/${project.risks?.length || 0} RR</td>
+      </tr>
+    </table>
+
+    <h2>2. Biểu đồ tổng kết tiến độ</h2>
+    <div style="display:grid;grid-template-columns:42% 58%;gap:10px;page-break-inside:avoid;">
+      <div style="border:1px solid #cbd5e1;padding:8px 10px;border-radius:4px;display:flex;align-items:center;gap:10px;">
+        ${donutSvg}
+        <div style="font-size:11px;line-height:1.6;">
+          <div style="font-weight:700;margin-bottom:2px;">Trạng thái hạng mục</div>
+          <div><span style="display:inline-block;width:8px;height:8px;background:#10b981;border-radius:2px;margin-right:4px;"></span>Hoàn thành: <b>${leafCompleted}</b> (${donePct}%)</div>
+          <div><span style="display:inline-block;width:8px;height:8px;background:#1f4fd1;border-radius:2px;margin-right:4px;"></span>Đang làm: <b>${leafInProgress}</b> (${progPct}%)</div>
+          <div><span style="display:inline-block;width:8px;height:8px;background:#cbd5e1;border-radius:2px;margin-right:4px;"></span>Chưa bắt đầu: <b>${leafNotStarted}</b> (${todoPct}%)</div>
+        </div>
+      </div>
+      <div style="border:1px solid #cbd5e1;padding:8px 10px;border-radius:4px;">
+        <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Tiến độ hoàn thành theo từng Phase</div>
+        ${phaseBarsHtml}
+      </div>
+    </div>
+    ${assigneeRowsHtml}
+
+    <h2>3. Tổng hợp các Phase và Main task</h2>
+    <table>
+      <colgroup>
+        <col style="width:7%" />
+        <col style="width:30%" />
+        <col style="width:12%" />
+        <col style="width:12%" />
+        <col style="width:12%" />
+        <col style="width:8%" />
+        <col style="width:7%" />
+        <col style="width:12%" />
+      </colgroup>
+      <tr>
+        <th>Mã</th>
+        <th>Phase / Main task</th>
+        <th>Phụ trách</th>
+        <th>Kế hoạch</th>
+        <th>Thực tế</th>
+        <th>Chi tiết</th>
+        <th>Tiến độ</th>
+        <th>Trạng thái</th>
+      </tr>
+      ${phaseMainTableRows}
+    </table>
+
+    <h2>4. Kết luận dự án</h2>
+    <div style="border:1px solid #cbd5e1;padding:8px 10px;border-radius:4px;font-size:12px;line-height:1.45;">
+      <h3>4.1. Đánh giá chung &amp; Kết quả đạt được</h3>
+      <div style="white-space:pre-line;margin-bottom:6px;">${formatConclusionBlock(resultText, "(Chưa nhập đánh giá chung)")}</div>
+      <h3>4.2. Tồn đọng &amp; Bài học kinh nghiệm</h3>
+      <div style="white-space:pre-line;margin-bottom:6px;">${formatConclusionBlock(lessonsText, "(Không có tồn đọng hoặc bài học ghi nhận thêm)")}</div>
+      <h3>4.3. Kết luận &amp; Kiến nghị nghiệm thu / bàn giao</h3>
+      <div style="white-space:pre-line;">${formatConclusionBlock(conclusionText, "(Chưa nhập kết luận dự án)")}</div>
+    </div>
+
+    ${signaturesHtml}
+  </div>
+</body>
+</html>`;
+}
+
 export default function ProjectReportTab({
   project,
   staffList,
@@ -690,6 +1125,29 @@ export default function ProjectReportTab({
       };
     }
 
+    if (reportMode === "summary") {
+      const projStart = parseTaskDate(project.startDate);
+      const projEnd = parseTaskDate(project.endDate);
+      const rangeStr =
+        projStart && projEnd
+          ? `${formatFullDate(projStart)} – ${formatFullDate(projEnd)}`
+          : projStart
+          ? `Từ ${formatFullDate(projStart)}`
+          : "Toàn bộ vòng đời dự án";
+      return {
+        start: projStart,
+        end: projEnd,
+        label: rangeStr,
+        key: `${selectedPlanId}:summary`,
+        codeSuffix: "TONGKET",
+        modeLabel: "Báo cáo tổng kết dự án",
+        tasksHeading: "Tổng hợp các Phase & Main task",
+        notesHeading: "Kết luận dự án",
+        kpiTotalLabel: "Tổng hạng mục",
+        kpiProgressLabel: "Tiến độ tổng kết dự án",
+      };
+    }
+
     // Overall
     let minD: Date | null = null;
     let maxD: Date | null = null;
@@ -734,7 +1192,7 @@ export default function ProjectReportTab({
 
   // Filter tasks for the active period while preserving parent hierarchy
   const filteredTasks = useMemo(() => {
-    if (reportMode === "overall") return resolvedTasks;
+    if (reportMode === "overall" || reportMode === "summary") return resolvedTasks;
     if (!periodInfo.start || !periodInfo.end) return resolvedTasks;
 
     const pStart = periodInfo.start.getTime();
@@ -799,6 +1257,192 @@ export default function ProjectReportTab({
       overallProgress,
     };
   }, [filteredTasks]);
+
+  // Analytics specifically for "Báo cáo tổng kết dự án" (Charts, Phases, Main tasks, Schedule, Assignees)
+  const summaryAnalytics = useMemo(() => {
+    const phases = resolvedTasks.filter((r) => r.depth === 1);
+    const mainTasks = resolvedTasks.filter((r) => r.depth === 2);
+    const phaseAndMainRows = resolvedTasks.filter((r) => r.depth <= 2);
+
+    const hasChildSet = new Set<number>();
+    resolvedTasks.forEach((r) => {
+      if (r.parentIdx !== null) hasChildSet.add(r.parentIdx);
+    });
+    const leafTasks = resolvedTasks.filter((r) => !hasChildSet.has(r.index));
+
+    const leafTotal = leafTasks.length;
+    const leafCompleted = leafTasks.filter((r) => r.statusLabel === "Hoàn thành").length;
+    const leafInProgress = leafTasks.filter((r) => r.statusLabel === "Đang làm").length;
+    const leafNotStarted = leafTasks.filter((r) => r.statusLabel === "Chưa bắt đầu").length;
+    const overallProgress =
+      leafTotal > 0
+        ? Math.round(leafTasks.reduce((s, r) => s + r.progress, 0) / leafTotal)
+        : 0;
+
+    const todayMs = startOfDay(new Date()).getTime();
+    let onTimeCount = 0;
+    let lateCount = 0;
+
+    // Schedule adherence across Main tasks (or leaf tasks if no main tasks)
+    const scheduleBasis = mainTasks.length > 0 ? mainTasks : leafTasks;
+    scheduleBasis.forEach((r) => {
+      const planEnd = r.planEndDate;
+      const actualEnd = r.endDate;
+      if (r.statusLabel === "Hoàn thành") {
+        if (planEnd && actualEnd && actualEnd.getTime() > planEnd.getTime()) {
+          lateCount++;
+        } else {
+          onTimeCount++;
+        }
+      } else if (planEnd && planEnd.getTime() < todayMs) {
+        lateCount++;
+      } else if (planEnd) {
+        onTimeCount++;
+      }
+    });
+
+    // Assignee workload & completion breakdown across leaf tasks
+    const assigneeMap = new Map<string, SummaryAssigneeStat>();
+    leafTasks.forEach((r) => {
+      const raw = r.assignee || "";
+      const names = raw
+        .split(/[,;/\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const list = names.length > 0 ? names : ["Chưa phân công"];
+      list.forEach((nm) => {
+        let entry = assigneeMap.get(nm);
+        if (!entry) {
+          entry = { name: nm, total: 0, completed: 0, inProgress: 0, notStarted: 0, rate: 0 };
+          assigneeMap.set(nm, entry);
+        }
+        entry.total++;
+        if (r.statusLabel === "Hoàn thành") entry.completed++;
+        else if (r.statusLabel === "Đang làm") entry.inProgress++;
+        else entry.notStarted++;
+      });
+    });
+
+    const assigneeStats = Array.from(assigneeMap.values())
+      .map((s) => ({
+        ...s,
+        rate: s.total > 0 ? Math.round((s.completed / s.total) * 100) : 0,
+      }))
+      .sort((a, b) => {
+        if (a.name === "Chưa phân công") return 1;
+        if (b.name === "Chưa phân công") return -1;
+        return b.total - a.total;
+      })
+      .slice(0, 8);
+
+    const completedPhaseCount = phases.filter((p) => p.statusLabel === "Hoàn thành").length;
+    const completedMainCount = mainTasks.filter((m) => m.statusLabel === "Hoàn thành").length;
+
+    const totalRisks = (project.risks || []).length;
+    const resolvedRisks = (project.risks || []).filter((rk) => rk.status === "Đã xử lý").length;
+    const openRisks = (project.risks || []).filter((rk) => rk.status !== "Đã xử lý");
+    const docCount = (project.documents || []).length;
+    const meetingCount = (project.meetings || []).length;
+
+    return {
+      phases,
+      mainTasks,
+      phaseAndMainRows,
+      leafTotal,
+      leafCompleted,
+      leafInProgress,
+      leafNotStarted,
+      overallProgress,
+      completedPhaseCount,
+      completedMainCount,
+      onTimeCount,
+      lateCount,
+      assigneeStats,
+      totalRisks,
+      resolvedRisks,
+      openRisks,
+      docCount,
+      meetingCount,
+    };
+  }, [resolvedTasks, project.risks, project.documents, project.meetings]);
+
+  // Structured conclusion keys for Summary Report (stored inside reportNotes)
+  const summaryResultKey = `${selectedPlanId}:summary:result`;
+  const summaryLessonsKey = `${selectedPlanId}:summary:lessons`;
+  const summaryConclusionKey = `${selectedPlanId}:summary:conclusion`;
+  const summaryResultNote = localNotes[summaryResultKey] || "";
+  const summaryLessonsNote = localNotes[summaryLessonsKey] || "";
+  const summaryConclusionNote = localNotes[summaryConclusionKey] || "";
+
+  const handleMultiNotesUpdate = (patch: Record<string, string>) => {
+    const nextNotes = { ...localNotes, ...patch };
+    setLocalNotes(nextNotes);
+    setSaveState("saving");
+
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(async () => {
+      try {
+        await onSaveReportNotes(nextNotes);
+        setSaveState("saved");
+        setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 2000);
+      } catch (err) {
+        console.error("Failed to save report notes:", err);
+        setSaveState("idle");
+      }
+    }, 700);
+  };
+
+  const handleGenerateSummaryConclusion = () => {
+    const sa = summaryAnalytics;
+    const pct = sa.overallProgress;
+    const resultLines: string[] = [
+      `- Dự án "${project.name}" (${project.code}) đạt tiến độ tổng thể ${pct}% (${sa.leafCompleted}/${sa.leafTotal} hạng mục chi tiết đã hoàn thành).`,
+      `- Hoàn thành ${sa.completedPhaseCount}/${sa.phases.length} Phase và ${sa.completedMainCount}/${sa.mainTasks.length} Main task theo bảng kế hoạch ${activePlan?.label || "M-Plan"}.`,
+      `- Tỷ lệ đảm bảo tiến độ: ${sa.onTimeCount} hạng mục đúng hạn, ${sa.lateCount} hạng mục trễ hạn so với kế hoạch ban đầu.`,
+      `- Hồ sơ bàn giao & phối hợp: đã lưu trữ ${sa.docCount} tài liệu dự án, tổ chức ${sa.meetingCount} phiên họp và xử lý ${sa.resolvedRisks}/${sa.totalRisks} rủi ro ghi nhận.`,
+    ];
+
+    const lessonLines: string[] = [];
+    if (sa.openRisks.length > 0) {
+      lessonLines.push(
+        `Rủi ro / tồn đọng cần tiếp tục lưu ý (${sa.openRisks.length}):`,
+        ...sa.openRisks.map(
+          (rk) =>
+            `- [${rk.severity}] ${rk.title}${rk.mitigation ? ` → Hướng xử lý: ${rk.mitigation}` : ""}`
+        )
+      );
+    }
+    const unfinishedMains = sa.mainTasks.filter((m) => m.statusLabel !== "Hoàn thành").slice(0, 5);
+    if (unfinishedMains.length > 0) {
+      lessonLines.push(
+        `Các Main task chưa hoàn tất (${unfinishedMains.length}):`,
+        ...unfinishedMains.map((m) => `- ${m.code} ${m.title} (${m.progress}%)`)
+      );
+    }
+    if (lessonLines.length === 0) {
+      lessonLines.push(
+        "- Không ghi nhận tồn đọng nghiêm trọng; quá trình phối hợp giữa đội triển khai JProTech và Khách hàng đảm bảo đúng quy trình.",
+        "- Bài học kinh nghiệm: Chuẩn bị kỹ hạ tầng và tài liệu khảo sát trước giai đoạn triển khai giúp rút ngắn thời gian xử lý phát sinh."
+      );
+    }
+
+    const conclusionLines: string[] =
+      pct >= 100
+        ? [
+            `- Toàn bộ phạm vi công việc (SOW) và các Phase / Main task của dự án đã hoàn thành 100% đúng yêu cầu kỹ thuật.`,
+            `- Kiến nghị tiến hành nghiệm thu tổng thể, bàn giao hồ sơ vận hành và chuyển sang giai đoạn bảo hành / bảo trì định kỳ.`,
+          ]
+        : [
+            `- Dự án đã hoàn thành ${pct}% khối lượng công việc; các Phase trọng tâm đang bám sát mục tiêu đề ra.`,
+            `- Kiến nghị tập trung hoàn tất ${sa.leafTotal - sa.leafCompleted} hạng mục còn lại để sớm đóng dự án và bàn giao nghiệm thu đúng kế hoạch.`,
+          ];
+
+    handleMultiNotesUpdate({
+      [summaryResultKey]: resultLines.join("\n"),
+      [summaryLessonsKey]: lessonLines.join("\n"),
+      [summaryConclusionKey]: conclusionLines.join("\n"),
+    });
+  };
 
   // Nearest period with tasks helper (when current week/month has 0 tasks)
   const nearestTaskDate = useMemo(() => {
@@ -1006,6 +1650,36 @@ export default function ProjectReportTab({
   // Build HTML for PDF preview & print
   const reportHtml = useMemo(() => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
+    if (reportMode === "summary") {
+      return buildSummaryReportHtml({
+        reportCode,
+        project,
+        periodLabel: periodInfo.label,
+        authorName,
+        createdDateStr,
+        overallProgress: summaryAnalytics.overallProgress,
+        phaseCount: summaryAnalytics.phases.length,
+        completedPhaseCount: summaryAnalytics.completedPhaseCount,
+        mainTaskCount: summaryAnalytics.mainTasks.length,
+        completedMainCount: summaryAnalytics.completedMainCount,
+        leafTotal: summaryAnalytics.leafTotal,
+        leafCompleted: summaryAnalytics.leafCompleted,
+        leafInProgress: summaryAnalytics.leafInProgress,
+        leafNotStarted: summaryAnalytics.leafNotStarted,
+        onTimeCount: summaryAnalytics.onTimeCount,
+        lateCount: summaryAnalytics.lateCount,
+        phases: summaryAnalytics.phases,
+        phaseAndMainRows: summaryAnalytics.phaseAndMainRows,
+        assigneeStats: summaryAnalytics.assigneeStats,
+        resultText: summaryResultNote,
+        lessonsText: summaryLessonsNote,
+        conclusionText: summaryConclusionNote,
+        includeHeaderImg,
+        includeSignatures,
+        activeSigners,
+        origin,
+      });
+    }
     return buildOfficialReportHtml({
       reportCode,
       reportModeLabel: periodInfo.modeLabel,
@@ -1029,14 +1703,19 @@ export default function ProjectReportTab({
       origin,
     });
   }, [
+    reportMode,
     reportCode,
     periodInfo,
-    project.name,
+    project,
     authorName,
     createdDateStr,
     kpi,
     filteredTasks,
     currentNote,
+    summaryAnalytics,
+    summaryResultNote,
+    summaryLessonsNote,
+    summaryConclusionNote,
     includeHeaderImg,
     includeSignatures,
     activeSigners,
@@ -1072,6 +1751,52 @@ export default function ProjectReportTab({
 
   // Plain-text summary for "Gửi báo cáo"
   const plainTextSummary = useMemo(() => {
+    if (reportMode === "summary") {
+      const sa = summaryAnalytics;
+      const lines: string[] = [
+        "BÁO CÁO TỔNG KẾT DỰ ÁN",
+        `Số báo cáo: ${reportCode}`,
+        `Dự án: ${project.name} (${project.code})`,
+        `Khách hàng: ${project.customer || "—"} | PM: ${project.manager || "—"}`,
+        `Thời gian dự án: ${periodInfo.label}`,
+        `Người lập: ${authorName} | Ngày lập: ${createdDateStr}`,
+        "",
+        "1. TỔNG QUAN KẾT QUẢ",
+        `- Tiến độ tổng kết: ${sa.overallProgress}% (${sa.leafCompleted}/${sa.leafTotal} hạng mục hoàn thành)`,
+        `- Phase: ${sa.completedPhaseCount}/${sa.phases.length} hoàn thành | Main task: ${sa.completedMainCount}/${sa.mainTasks.length} hoàn thành`,
+        `- Đúng hạn / Trễ hạn: ${sa.onTimeCount} đúng hạn · ${sa.lateCount} trễ hạn`,
+        `- Tài liệu: ${sa.docCount} | Cuộc họp: ${sa.meetingCount} | Rủi ro đã xử lý: ${sa.resolvedRisks}/${sa.totalRisks}`,
+        "",
+        "2. TỔNG HỢP CÁC PHASE & MAIN TASK",
+      ];
+
+      if (sa.phaseAndMainRows.length === 0) {
+        lines.push("(Chưa có Phase / Main task)");
+      } else {
+        sa.phaseAndMainRows.forEach((r) => {
+          const prefix = r.depth === 1 ? "■ " : "   - ";
+          const assigneeText = r.assignee ? ` (${r.assignee})` : "";
+          lines.push(
+            `${prefix}${r.code} ${r.title}${assigneeText}: ${r.progress}% (${r.leafCompleted}/${r.leafTotal}) - ${r.statusLabel}`
+          );
+        });
+      }
+
+      lines.push(
+        "",
+        "3. KẾT LUẬN DỰ ÁN",
+        "3.1. Đánh giá chung & Kết quả đạt được:",
+        summaryResultNote.trim() || "(Chưa nhập)",
+        "",
+        "3.2. Tồn đọng & Bài học kinh nghiệm:",
+        summaryLessonsNote.trim() || "(Không có)",
+        "",
+        "3.3. Kết luận & Kiến nghị:",
+        summaryConclusionNote.trim() || "(Chưa nhập)"
+      );
+      return lines.join("\n");
+    }
+
     const lines: string[] = [
       `BÁO CÁO TIẾN ĐỘ DỰ ÁN (${periodInfo.modeLabel.toUpperCase()})`,
       `Số báo cáo: ${reportCode}`,
@@ -1106,10 +1831,17 @@ export default function ProjectReportTab({
 
     return lines.join("\n");
   }, [
+    reportMode,
+    summaryAnalytics,
+    summaryResultNote,
+    summaryLessonsNote,
+    summaryConclusionNote,
     periodInfo,
     reportCode,
     project.name,
     project.code,
+    project.customer,
+    project.manager,
     authorName,
     createdDateStr,
     kpi,
@@ -1141,7 +1873,13 @@ export default function ProjectReportTab({
           { label: "Dự án", value: `${project.code} - ${project.name}` },
           { label: "Kỳ báo cáo", value: periodInfo.label },
           { label: "Người lập", value: authorName },
-          { label: "Tiến độ chung", value: `${kpi.overallProgress}% (${kpi.completedCount}/${kpi.totalCount} hoàn thành)` },
+          {
+            label: "Tiến độ chung",
+            value:
+              reportMode === "summary"
+                ? `${summaryAnalytics.overallProgress}% (${summaryAnalytics.leafCompleted}/${summaryAnalytics.leafTotal} hạng mục · ${summaryAnalytics.completedPhaseCount}/${summaryAnalytics.phases.length} Phase)`
+                : `${kpi.overallProgress}% (${kpi.completedCount}/${kpi.totalCount} hoàn thành)`,
+          },
         ],
         actionPath: `/projects/${project.id}`,
         actionLabel: "Mở trang Dự án",
@@ -1264,6 +2002,7 @@ export default function ProjectReportTab({
                   { id: "week", label: "Báo cáo tuần" },
                   { id: "month", label: "Báo cáo tháng" },
                   { id: "overall", label: "Báo cáo tổng thể" },
+                  { id: "summary", label: "Báo cáo tổng kết" },
                 ] as const
               ).map((tab) => {
                 const active = reportMode === tab.id;
@@ -1307,7 +2046,7 @@ export default function ProjectReportTab({
 
           {/* Right Period Navigator */}
           <div className="flex items-center gap-1.5">
-            {reportMode !== "overall" ? (
+            {reportMode === "week" || reportMode === "month" ? (
               <>
                 {((reportMode === "week" && !isCurrentWeek) ||
                   (reportMode === "month" && !isCurrentMonth)) && (
@@ -1351,6 +2090,531 @@ export default function ProjectReportTab({
 
       {/* Main Content Stack */}
       <div className="flex flex-col gap-2.5">
+        {reportMode === "summary" ? (
+          <>
+            {/* 5 Executive Summary KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex flex-col justify-between">
+                <div className="flex items-center justify-between text-[11px] text-[#525b6b]">
+                  <span>Tiến độ tổng kết</span>
+                  <Award size={13} className="text-[#1f4fd1]" />
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span className="text-lg font-bold text-[#1b2230] tabular-nums leading-none">
+                    {summaryAnalytics.overallProgress}%
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    {summaryAnalytics.overallProgress >= 100 ? "Đã hoàn tất" : project.status || "Đang chạy"}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 rounded bg-[#e6e9ef] overflow-hidden">
+                  <div
+                    className="h-full rounded transition-all"
+                    style={{
+                      width: `${summaryAnalytics.overallProgress}%`,
+                      backgroundColor: getProgressBarColor(summaryAnalytics.overallProgress),
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2">
+                <div className="flex items-center justify-between text-[11px] text-[#525b6b]">
+                  <span>Phase / Main task</span>
+                  <FolderKanban size={13} className="text-indigo-600" />
+                </div>
+                <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg font-bold text-[#1b2230] leading-none">
+                    {summaryAnalytics.phases.length}
+                  </span>
+                  <span className="text-[11px] text-[#525b6b]">
+                    Phase · <b className="text-indigo-700">{summaryAnalytics.mainTasks.length}</b> Main
+                  </span>
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  Xong {summaryAnalytics.completedPhaseCount}/{summaryAnalytics.phases.length} Phase · {summaryAnalytics.completedMainCount}/{summaryAnalytics.mainTasks.length} Main
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2">
+                <div className="flex items-center justify-between text-[11px] text-[#525b6b]">
+                  <span>Hạng mục chi tiết</span>
+                  <CheckCircle2 size={13} className="text-emerald-600" />
+                </div>
+                <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg font-bold text-emerald-700 leading-none">
+                    {summaryAnalytics.leafCompleted}
+                  </span>
+                  <span className="text-[11px] text-[#525b6b]">/ {summaryAnalytics.leafTotal} task</span>
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  Đang làm: <b>{summaryAnalytics.leafInProgress}</b> · Chưa làm: <b>{summaryAnalytics.leafNotStarted}</b>
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2">
+                <div className="flex items-center justify-between text-[11px] text-[#525b6b]">
+                  <span>Tuân thủ tiến độ</span>
+                  <Clock size={13} className="text-amber-600" />
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className="text-lg font-bold text-emerald-700 leading-none">
+                    {summaryAnalytics.onTimeCount}
+                  </span>
+                  <span className="text-[11px] text-slate-500">đúng hạn</span>
+                  <span className="text-sm font-bold text-rose-600 leading-none">
+                    {summaryAnalytics.lateCount}
+                  </span>
+                  <span className="text-[11px] text-rose-600">trễ</span>
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  So sánh Thực tế với Kế hoạch
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2">
+                <div className="flex items-center justify-between text-[11px] text-[#525b6b]">
+                  <span>Hồ sơ &amp; Rủi ro</span>
+                  <FileCheck2 size={13} className="text-teal-600" />
+                </div>
+                <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-lg font-bold text-teal-700 leading-none">
+                    {summaryAnalytics.docCount}
+                  </span>
+                  <span className="text-[11px] text-[#525b6b]">tài liệu · {summaryAnalytics.meetingCount} họp</span>
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  Rủi ro đã xử lý: <b>{summaryAnalytics.resolvedRisks}/{summaryAnalytics.totalRisks}</b>
+                </div>
+              </div>
+            </div>
+
+            {/* 3 Visual Charts Section */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+              {/* Chart 1: Completion Donut Chart */}
+              <div className="lg:col-span-4 bg-white border border-[#dde1e8] rounded-lg px-3.5 py-3 flex flex-col justify-between">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs font-bold text-[#1b2230] flex items-center gap-1.5">
+                    <PieChartIcon size={14} className="text-[#1f4fd1]" />
+                    <span>Tỷ lệ hoàn thành công việc</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400">{summaryAnalytics.leafTotal} hạng mục</span>
+                </div>
+                {(() => {
+                  const r = 46;
+                  const c = 2 * Math.PI * r;
+                  const total = Math.max(1, summaryAnalytics.leafTotal);
+                  const doneLen = (summaryAnalytics.leafCompleted / total) * c;
+                  const progLen = (summaryAnalytics.leafInProgress / total) * c;
+                  const todoLen = Math.max(0, c - doneLen - progLen);
+                  const donePct = Math.round((summaryAnalytics.leafCompleted / total) * 100);
+                  const progPct = Math.round((summaryAnalytics.leafInProgress / total) * 100);
+                  const todoPct = Math.max(0, 100 - donePct - progPct);
+                  return (
+                    <div className="flex items-center gap-4 my-auto">
+                      <svg width="118" height="118" viewBox="0 0 118 118" className="shrink-0">
+                        <circle cx="59" cy="59" r={r} fill="none" stroke="#e6e9ef" strokeWidth="14" />
+                        {doneLen > 0 && (
+                          <circle
+                            cx="59"
+                            cy="59"
+                            r={r}
+                            fill="none"
+                            stroke="#10b981"
+                            strokeWidth="14"
+                            strokeDasharray={`${doneLen} ${c}`}
+                            transform="rotate(-90 59 59)"
+                          />
+                        )}
+                        {progLen > 0 && (
+                          <circle
+                            cx="59"
+                            cy="59"
+                            r={r}
+                            fill="none"
+                            stroke="#1f4fd1"
+                            strokeWidth="14"
+                            strokeDasharray={`${progLen} ${c}`}
+                            strokeDashoffset={-doneLen}
+                            transform="rotate(-90 59 59)"
+                          />
+                        )}
+                        {todoLen > 0 && (
+                          <circle
+                            cx="59"
+                            cy="59"
+                            r={r}
+                            fill="none"
+                            stroke="#cbd5e1"
+                            strokeWidth="14"
+                            strokeDasharray={`${todoLen} ${c}`}
+                            strokeDashoffset={-(doneLen + progLen)}
+                            transform="rotate(-90 59 59)"
+                          />
+                        )}
+                        <text
+                          x="59"
+                          y="56"
+                          textAnchor="middle"
+                          className="fill-[#1b2230] text-[19px] font-bold"
+                        >
+                          {summaryAnalytics.overallProgress}%
+                        </text>
+                        <text
+                          x="59"
+                          y="72"
+                          textAnchor="middle"
+                          className="fill-[#525b6b] text-[10px]"
+                        >
+                          Tiến độ chung
+                        </text>
+                      </svg>
+                      <div className="flex-1 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-slate-700">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 shrink-0" />
+                            Hoàn thành
+                          </span>
+                          <span className="font-bold text-emerald-700 tabular-nums">
+                            {summaryAnalytics.leafCompleted} ({donePct}%)
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-slate-700">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-[#1f4fd1] shrink-0" />
+                            Đang làm
+                          </span>
+                          <span className="font-bold text-[#1a3f9e] tabular-nums">
+                            {summaryAnalytics.leafInProgress} ({progPct}%)
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-slate-700">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 shrink-0" />
+                            Chưa bắt đầu
+                          </span>
+                          <span className="font-bold text-slate-600 tabular-nums">
+                            {summaryAnalytics.leafNotStarted} ({todoPct}%)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Chart 2: Phase Progress Horizontal Bar Chart */}
+              <div className="lg:col-span-4 bg-white border border-[#dde1e8] rounded-lg px-3.5 py-3 flex flex-col">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs font-bold text-[#1b2230] flex items-center gap-1.5">
+                    <BarChart3 size={14} className="text-indigo-600" />
+                    <span>Tiến độ theo từng Phase</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400">{summaryAnalytics.phases.length} Phase</span>
+                </div>
+                {summaryAnalytics.phases.length === 0 ? (
+                  <div className="my-auto text-center text-xs text-slate-400 py-6">
+                    Chưa có cấp Phase trong bảng kế hoạch.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-[168px] overflow-y-auto pr-1">
+                    {summaryAnalytics.phases.map((ph) => (
+                      <div key={ph.task.id || ph.index} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                          <span
+                            className="font-medium text-slate-700 truncate"
+                            title={`${ph.code} ${ph.title}`}
+                          >
+                            <b className="text-indigo-700">{ph.code}</b> {ph.title}
+                          </span>
+                          <span className="font-bold text-slate-800 shrink-0 tabular-nums">
+                            {ph.progress}%{" "}
+                            <span className="font-normal text-[10.5px] text-slate-400">
+                              ({ph.leafCompleted}/{ph.leafTotal})
+                            </span>
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[#e6e9ef] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${ph.progress}%`,
+                              backgroundColor: getProgressBarColor(ph.progress),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Chart 3: Assignee Contribution Stacked Bar Chart */}
+              <div className="lg:col-span-4 bg-white border border-[#dde1e8] rounded-lg px-3.5 py-3 flex flex-col">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs font-bold text-[#1b2230] flex items-center gap-1.5">
+                    <Users size={14} className="text-teal-600" />
+                    <span>Đóng góp theo nhân sự</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400">
+                    Top {summaryAnalytics.assigneeStats.length}
+                  </span>
+                </div>
+                {summaryAnalytics.assigneeStats.length === 0 ? (
+                  <div className="my-auto text-center text-xs text-slate-400 py-6">
+                    Chưa có phân công nhân sự trong kế hoạch.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-[168px] overflow-y-auto pr-1">
+                    {summaryAnalytics.assigneeStats.map((st) => {
+                      const doneW = st.total > 0 ? Math.round((st.completed / st.total) * 100) : 0;
+                      const progW = st.total > 0 ? Math.round((st.inProgress / st.total) * 100) : 0;
+                      return (
+                        <div key={st.name} className="space-y-0.5">
+                          <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                            <span className="font-medium text-slate-700 truncate" title={st.name}>
+                              {st.name}
+                            </span>
+                            <span className="font-semibold text-slate-700 shrink-0 tabular-nums">
+                              {st.completed}/{st.total}{" "}
+                              <span className="text-[10.5px] text-emerald-700">({st.rate}%)</span>
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-[#e6e9ef] overflow-hidden flex">
+                            {doneW > 0 && (
+                              <div
+                                className="h-full bg-emerald-500"
+                                style={{ width: `${doneW}%` }}
+                                title={`Hoàn thành: ${st.completed}`}
+                              />
+                            )}
+                            {progW > 0 && (
+                              <div
+                                className="h-full bg-[#1f4fd1]"
+                                style={{ width: `${progW}%` }}
+                                title={`Đang làm: ${st.inProgress}`}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Phases & Main Tasks Summary Table */}
+            <section className="bg-white border border-[#dde1e8] rounded-lg px-3.5 py-3 flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="m-0 text-sm font-bold text-[#1b2230]">
+                  Tổng hợp các Phase &amp; Main task
+                </h3>
+                <span className="text-[11px] text-[#525b6b]">
+                  <b>{summaryAnalytics.phases.length}</b> Phase · <b>{summaryAnalytics.mainTasks.length}</b> Main task (tổng hợp từ <b>{summaryAnalytics.leafTotal}</b> hạng mục chi tiết trong {activePlan?.label || "M-Plan"})
+                </span>
+              </div>
+
+              {summaryAnalytics.phaseAndMainRows.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400 border border-dashed border-[#dde1e8] rounded-lg bg-slate-50/50">
+                  Bảng kế hoạch hiện chưa có Phase hoặc Main task nào.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[840px] text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-y border-[#e6e9ef] text-[11px] font-semibold text-[#525b6b]">
+                        <th className="py-1.5 px-2.5 w-16 border-r border-slate-200/70">Mã</th>
+                        <th className="py-1.5 px-2.5 border-r border-slate-200/70">Phase / Main task</th>
+                        <th className="py-1.5 px-2.5 w-36 border-r border-slate-200/70">Phụ trách</th>
+                        <th className="py-1.5 px-2.5 w-32 border-r border-slate-200/70">Kế hoạch</th>
+                        <th className="py-1.5 px-2.5 w-32 border-r border-slate-200/70">Thực tế</th>
+                        <th className="py-1.5 px-2.5 w-20 border-r border-slate-200/70 text-center">Chi tiết</th>
+                        <th className="py-1.5 px-2.5 w-28 border-r border-slate-200/70">Tiến độ</th>
+                        <th className="py-1.5 px-2.5 w-28 text-center">Trạng thái</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#e6e9ef]">
+                      {summaryAnalytics.phaseAndMainRows.map((row) => {
+                        const isPhase = row.depth === 1;
+                        const planRange =
+                          row.planStartStr || row.planEndStr
+                            ? `${row.planStartStr || "—"} → ${row.planEndStr || "—"}`
+                            : "—";
+                        const actualRange =
+                          row.startStr || row.endStr
+                            ? `${row.startStr || "—"} → ${row.endStr || "—"}`
+                            : "—";
+                        const todayMs = startOfDay(new Date()).getTime();
+                        const isLate =
+                          row.planEndDate &&
+                          ((row.statusLabel === "Hoàn thành" &&
+                            row.endDate &&
+                            row.endDate.getTime() > row.planEndDate.getTime()) ||
+                            (row.statusLabel !== "Hoàn thành" &&
+                              row.planEndDate.getTime() < todayMs));
+
+                        return (
+                          <tr
+                            key={row.task.id || `${row.index}-${row.code}`}
+                            className={
+                              isPhase
+                                ? "bg-[#eef2ff]/80 font-semibold text-[#1b2230]"
+                                : "bg-white hover:bg-slate-50/70 text-[#1b2230]"
+                            }
+                          >
+                            <td className="py-1.5 px-2.5 text-[#525b6b] whitespace-nowrap border-r border-slate-200/70">
+                              {row.code}
+                            </td>
+                            <td
+                              className="py-1.5 px-2.5 border-r border-slate-200/70 max-w-[360px]"
+                              title={row.title}
+                            >
+                              {isPhase ? (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#1f4fd1] shrink-0" />
+                                  <span className="truncate font-bold text-[#1b2230]">
+                                    {row.title}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="pl-4 flex items-center gap-1.5 min-w-0">
+                                  <span className="text-indigo-400 shrink-0 text-[11px]">↳</span>
+                                  <span className="truncate font-medium text-slate-800">
+                                    {row.title}
+                                  </span>
+                                  {isLate && (
+                                    <span className="px-1.5 py-0.2 rounded bg-rose-50 border border-rose-200 text-[10px] font-semibold text-rose-700 shrink-0">
+                                      Trễ KH
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td
+                              className="py-1.5 px-2.5 border-r border-slate-200/70 max-w-[140px] truncate whitespace-nowrap text-slate-700"
+                              title={row.assignee || "—"}
+                            >
+                              {row.assignee || <span className="text-slate-400">—</span>}
+                            </td>
+                            <td className="py-1.5 px-2.5 border-r border-slate-200/70 whitespace-nowrap tabular-nums text-[11px] text-slate-600">
+                              {planRange}
+                            </td>
+                            <td className="py-1.5 px-2.5 border-r border-slate-200/70 whitespace-nowrap tabular-nums text-[11px] text-slate-700">
+                              {actualRange}
+                            </td>
+                            <td className="py-1.5 px-2.5 border-r border-slate-200/70 text-center whitespace-nowrap tabular-nums text-[11px] font-semibold text-slate-700">
+                              {row.leafCompleted}/{row.leafTotal}
+                            </td>
+                            <td className="py-1.5 px-2.5 border-r border-slate-200/70 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <div className="flex-1 h-1.5 rounded bg-[#e6e9ef] overflow-hidden">
+                                  <div
+                                    className="h-full rounded"
+                                    style={{
+                                      width: `${row.progress}%`,
+                                      backgroundColor: getProgressBarColor(row.progress),
+                                    }}
+                                  />
+                                </div>
+                                <span className="w-8 text-right text-[11px] font-semibold tabular-nums">
+                                  {row.progress}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-1.5 px-2.5 text-center whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.2 rounded-full text-[10.5px] font-semibold ${getStatusPillClass(
+                                  row.statusLabel
+                                )}`}
+                              >
+                                {row.statusLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Structured Project Conclusion Section */}
+            <section className="bg-white border border-[#dde1e8] rounded-lg px-3.5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-2">
+                  <h3 className="m-0 text-sm font-bold text-[#1b2230]">Kết luận dự án</h3>
+                  {saveState === "saving" && (
+                    <span className="text-xs text-slate-400">Đang lưu...</span>
+                  )}
+                  {saveState === "saved" && (
+                    <span className="text-xs text-emerald-600 inline-flex items-center gap-1">
+                      <Check size={12} /> Đã lưu
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateSummaryConclusion}
+                  className="h-7 px-2.5 rounded-md border border-[#cfd5df] bg-white hover:bg-blue-50 text-xs font-semibold text-[#1f4fd1] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Tự động điền đánh giá, bài học kinh nghiệm và kết luận từ dữ liệu thực tế của dự án"
+                >
+                  <Sparkles size={13} />
+                  <span>Gợi ý kết luận từ dữ liệu dự án</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    1. Đánh giá chung &amp; Kết quả đạt được
+                  </label>
+                  <textarea
+                    value={summaryResultNote}
+                    onChange={(e) =>
+                      handleMultiNotesUpdate({ [summaryResultKey]: e.target.value })
+                    }
+                    rows={4}
+                    placeholder="Tổng hợp các mục tiêu, phạm vi SOW và kết quả kỹ thuật đã hoàn thành..."
+                    className="w-full rounded-lg border border-[#dde1e8] bg-slate-50/40 px-2.5 py-2 text-xs text-[#1b2230] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#1f4fd1] transition-colors resize-y leading-relaxed"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    2. Tồn đọng &amp; Bài học kinh nghiệm
+                  </label>
+                  <textarea
+                    value={summaryLessonsNote}
+                    onChange={(e) =>
+                      handleMultiNotesUpdate({ [summaryLessonsKey]: e.target.value })
+                    }
+                    rows={4}
+                    placeholder="Ghi nhận các khó khăn, rủi ro phát sinh, hạng mục tồn đọng và bài học rút ra..."
+                    className="w-full rounded-lg border border-[#dde1e8] bg-slate-50/40 px-2.5 py-2 text-xs text-[#1b2230] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#1f4fd1] transition-colors resize-y leading-relaxed"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    3. Kết luận &amp; Kiến nghị nghiệm thu / bàn giao
+                  </label>
+                  <textarea
+                    value={summaryConclusionNote}
+                    onChange={(e) =>
+                      handleMultiNotesUpdate({ [summaryConclusionKey]: e.target.value })
+                    }
+                    rows={4}
+                    placeholder="Kết luận mức độ hoàn thành dự án, đề xuất nghiệm thu, bàn giao vận hành & bảo trì..."
+                    className="w-full rounded-lg border border-[#dde1e8] bg-slate-50/40 px-2.5 py-2 text-xs text-[#1b2230] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#1f4fd1] transition-colors resize-y leading-relaxed"
+                  />
+                </div>
+              </div>
+            </section>
+          </>
+        ) : (
+          <>
         {/* 5 Compact KPI Summary Cards */}
         <div className="flex flex-wrap gap-2">
           <div className="bg-white border border-[#dde1e8] rounded-lg px-3 py-2 flex-1 min-w-[140px]">
@@ -1595,6 +2859,8 @@ export default function ProjectReportTab({
             className="w-full rounded-lg border border-[#dde1e8] bg-slate-50/40 px-3 py-2 text-sm text-[#1b2230] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#1f4fd1] transition-colors resize-y"
           />
         </section>
+          </>
+        )}
 
         {/* Export Options Section */}
         <section
