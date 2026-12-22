@@ -10,7 +10,7 @@ import { fetchAllAvailableRequests } from "@/components/common/request-search-se
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
-import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
+import { getCurrentUser, canDeleteResource, fetchAllUserAvatars, UserSession } from "@/lib/auth-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import ContractSearchSelect from "@/components/common/contract-search-select";
 import {
@@ -735,12 +735,104 @@ export default function TicketsPage() {
   const [dbCustomers, setDbCustomers] = useState<Customer[]>([]);
   const [dbContracts, setDbContracts] = useState<Contract[]>([]);
   const [dbNhanSu, setDbNhanSu] = useState<NhanSu[]>([]);
+  const [userAvatars, setUserAvatars] = useState<Record<string, string>>({});
   const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
   const canDeleteTicket = canDeleteResource(currentUserRole, "ticket");
 
   useEffect(() => {
     setCurrentUserRole(getCurrentUser()?.role ?? null);
+    fetchAllUserAvatars().then(setUserAvatars).catch(() => {});
   }, []);
+
+  const staffAvatarLookup = useMemo(() => {
+    const map = new Map<string, { avatarUrl?: string; department?: string }>();
+    dbNhanSu.forEach((ns) => {
+      const nameKey = (ns.ten_nhan_su || "").trim().toLowerCase();
+      if (!nameKey) return;
+      const emailKey = (ns.email || "").trim().toLowerCase();
+      map.set(nameKey, {
+        avatarUrl: emailKey ? userAvatars[emailKey] : undefined,
+        department: ns.bo_phan || "",
+      });
+    });
+    return map;
+  }, [dbNhanSu, userAvatars]);
+
+  const getAssigneeInitials = (name: string): string => {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return "?";
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
+
+  const getAssigneeColor = (name: string): string => {
+    const palette = [
+      "bg-blue-600",
+      "bg-teal-600",
+      "bg-indigo-600",
+      "bg-emerald-600",
+      "bg-purple-600",
+      "bg-rose-500",
+      "bg-amber-600",
+    ];
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = name.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return palette[Math.abs(hash) % palette.length];
+  };
+
+  const getTicketAssignedRoles = (ticket: Ticket): Array<{ name: string; role: "lead" | "support" }> => {
+    const rawList = ticket.assigned
+      ? String(ticket.assigned).split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+    if (rawList.length === 0) return [];
+
+    let leadList: string[] = [];
+    let supportList: string[] = [];
+    if (ticket.remark && typeof ticket.remark === "string" && ticket.remark.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(ticket.remark);
+        if (parsed?.resourceRoles) {
+          if (Array.isArray(parsed.resourceRoles.lead)) {
+            leadList = parsed.resourceRoles.lead.map((s: any) => String(s || "").trim()).filter(Boolean);
+          }
+          if (Array.isArray(parsed.resourceRoles.supporters)) {
+            supportList = parsed.resourceRoles.supporters.map((s: any) => String(s || "").trim()).filter(Boolean);
+          }
+        }
+      } catch {}
+    }
+
+    if (leadList.length > 0 || supportList.length > 0) {
+      const seen = new Set<string>();
+      const out: Array<{ name: string; role: "lead" | "support" }> = [];
+      leadList.forEach((n) => {
+        const k = n.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ name: n, role: "lead" });
+        }
+      });
+      supportList.forEach((n) => {
+        const k = n.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ name: n, role: "support" });
+        }
+      });
+      rawList.forEach((n) => {
+        const k = n.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ name: n, role: out.length === 0 ? "lead" : "support" });
+        }
+      });
+      return out;
+    }
+
+    return rawList.map((n, idx) => ({ name: n, role: idx === 0 ? "lead" : "support" }));
+  };
 
   // Column Orders, Visibility, Widths, and Templates
   const [columnOrder, setColumnOrder] = useState<string[]>(DEFAULT_COLUMN_ORDER);
@@ -2037,17 +2129,92 @@ export default function TicketsPage() {
           </td>
         );
 
-      case "assigned":
+      case "assigned": {
+        const people = getTicketAssignedRoles(ticket);
+        const visiblePeople = people.slice(0, 4);
+        const overflowPeople = people.slice(4);
+        const fullTooltip = people
+          .map((p) => `${p.name} (${p.role === "lead" ? "Phụ trách" : "Hỗ trợ"})`)
+          .join(", ");
+
         return (
           <td
             key="assigned"
             style={{ width: `${colWidths.assigned}px`, minWidth: `${colWidths.assigned}px` }}
-            className="px-3 py-2 text-slate-700 whitespace-nowrap truncate text-sm font-normal border-b border-slate-200"
-            title={ticket.assigned || ""}
+            className="px-3 py-1.5 text-slate-700 whitespace-nowrap overflow-visible text-sm font-normal border-b border-slate-200"
+            title={fullTooltip}
           >
-            {ticket.assigned || "—"}
+            {people.length === 0 ? (
+              <span className="text-slate-300">—</span>
+            ) : (
+              <div className="flex items-center -space-x-1.5">
+                {visiblePeople.map((person, idx) => {
+                  const meta = staffAvatarLookup.get(person.name.toLowerCase());
+                  const roleLabel = person.role === "lead" ? "Phụ trách" : "Hỗ trợ";
+                  return (
+                    <div
+                      key={`${person.name}-${idx}`}
+                      className="relative group/av inline-flex"
+                      title={`${person.name} (${roleLabel}${meta?.department ? ` · ${meta.department}` : ""})`}
+                    >
+                      <span
+                        className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold text-white overflow-hidden shadow-2xs ring-2 transition-transform duration-150 group-hover/av:scale-110 group-hover/av:z-30 ${
+                          person.role === "lead" ? "ring-blue-500" : "ring-teal-400"
+                        } ${meta?.avatarUrl ? "bg-slate-100" : getAssigneeColor(person.name)}`}
+                      >
+                        {meta?.avatarUrl ? (
+                          <img
+                            src={meta.avatarUrl}
+                            alt={person.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          getAssigneeInitials(person.name)
+                        )}
+                      </span>
+                      {/* Hover tooltip showing full name & role */}
+                      <div className="pointer-events-none opacity-0 invisible group-hover/av:opacity-100 group-hover/av:visible transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-50 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white shadow-lg whitespace-nowrap text-left">
+                        <div className="text-[11px] font-bold leading-tight">{person.name}</div>
+                        <div className="text-[10px] text-slate-300 leading-tight mt-0.5 flex items-center gap-1">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full inline-block ${
+                              person.role === "lead" ? "bg-blue-400" : "bg-teal-400"
+                            }`}
+                          />
+                          <span>
+                            {roleLabel}
+                            {meta?.department ? ` · ${meta.department}` : ""}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {overflowPeople.length > 0 && (
+                  <div
+                    className="relative group/av inline-flex"
+                    title={overflowPeople.map((p) => p.name).join(", ")}
+                  >
+                    <span className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 ring-2 ring-white flex items-center justify-center text-[10px] font-bold">
+                      +{overflowPeople.length}
+                    </span>
+                    <div className="pointer-events-none opacity-0 invisible group-hover/av:opacity-100 group-hover/av:visible transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-50 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white shadow-lg whitespace-nowrap text-[11px] space-y-0.5">
+                      {overflowPeople.map((p, i) => (
+                        <div key={i} className="font-semibold">
+                          {p.name}{" "}
+                          <span className="text-slate-400 font-normal">
+                            ({p.role === "lead" ? "Phụ trách" : "Hỗ trợ"})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </td>
         );
+      }
 
       case "updated_at":
         return (

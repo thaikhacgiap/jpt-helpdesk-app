@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   X, ChevronDown, Save, Edit2, CheckCircle, CheckCircle2,
   Search, Building2, FileText, Check, Maximize2, Download, Plus,
-  Trash2, Pause, Info, Calendar, Clock, Flag, Layers, LayoutGrid, List, HelpCircle, Users, Wrench, Lock, Send, Shield, User, Activity, Rocket, ClipboardList,
+  Trash2, Pause, Info, Calendar, Clock, Flag, Layers, LayoutGrid, List, HelpCircle, Users, Wrench, Lock, Send, Shield, User, UserCheck, Eye, Activity, Rocket, ClipboardList,
   Filter, AlertCircle, HardDrive, MessageSquare, Loader2, Printer, Paperclip, Link2, UploadCloud, Upload, AlertTriangle, TrendingUp, Sparkles, ExternalLink, Award, Timer, BarChart3, Hash
 } from "lucide-react";
 import { createTicket, updateTicket, fetchTickets, fetchTicketUpdates, addTicketUpdate, safeTicketUpdate, getTicketRequestCode, syncTicketToRequest } from "@/lib/ticket-operations";
@@ -22,7 +22,7 @@ import DateTimePicker from "@/components/common/datetime-picker";
 import RequestSearchSelect, { RequestOption } from "@/components/common/request-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
 import { AttachedFile, uploadFileToStorage, formatFileSize } from "@/lib/storage-service";
-import { getCurrentUser } from "@/lib/auth-operations";
+import { getCurrentUser, fetchAllUserAvatars } from "@/lib/auth-operations";
 
 /* ═══════════════════════════════════════════════════════════ */
 /* Types                                                       */
@@ -1992,8 +1992,24 @@ function CheckContractForm({
 /* Drop search list, multi choice components for Nhan Su      */
 /* ═══════════════════════════════════════════════════════════ */
 interface ArrangeFormData {
-  assigned: string[];
-  following: string[];
+  lead: string[];       // Người phụ trách (chịu trách nhiệm chính, có thống kê task)
+  supporters: string[]; // Người hỗ trợ (phối hợp xử lý, có thống kê task)
+  following: string[];  // Người theo dõi (chỉ nhận thông tin, không thống kê task)
+}
+
+function getCombinedAssignedList(data: ArrangeFormData): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  [...(data.lead || []), ...(data.supporters || [])].forEach((raw) => {
+    const name = String(raw || "").trim();
+    if (!name) return;
+    const key = name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(name);
+    }
+  });
+  return result;
 }
 
 function MultiSelectNhanSu({
@@ -2016,6 +2032,7 @@ function MultiSelectNhanSu({
 
 interface ResourceTaskCount {
   name: string;
+  role: "lead" | "support";
   healthCheck: number;
   techSupport: number;
   implementation: number;
@@ -2023,25 +2040,55 @@ interface ResourceTaskCount {
 }
 
 function ArrangeResourceForm({
-  editing, data, onChange,
+  editing, data, onChange, nhanSuList = [],
 }: {
-  editing: boolean; data: ArrangeFormData;
+  editing: boolean;
+  data: ArrangeFormData;
   onChange: (patch: Partial<ArrangeFormData>) => void;
+  nhanSuList?: NhanSu[];
 }) {
+  const [userAvatars, setUserAvatars] = useState<Record<string, string>>({});
 
-  // Get avatar initials helper
+  useEffect(() => {
+    fetchAllUserAvatars().then(setUserAvatars).catch(() => {});
+  }, []);
+
+  const avatarByName = useMemo(() => {
+    const map = new Map<string, { avatarUrl?: string; department?: string }>();
+    nhanSuList.forEach((ns) => {
+      const nameKey = (ns.ten_nhan_su || "").trim().toLowerCase();
+      if (!nameKey) return;
+      const emailKey = (ns.email || "").trim().toLowerCase();
+      map.set(nameKey, {
+        avatarUrl: emailKey ? userAvatars[emailKey] : undefined,
+        department: ns.bo_phan || "",
+      });
+    });
+    return map;
+  }, [nhanSuList, userAvatars]);
+
+  // Combined tracked resources: Người phụ trách + Người hỗ trợ (Người theo dõi không tính tải task)
+  const trackedResources = useMemo(() => {
+    const leadSet = new Set(data.lead.map((n) => n.trim().toLowerCase()));
+    return getCombinedAssignedList(data).map((name) => ({
+      name,
+      role: (leadSet.has(name.trim().toLowerCase()) ? "lead" : "support") as "lead" | "support",
+    }));
+  }, [data.lead, data.supporters]);
+
+  const trackedNames = useMemo(() => trackedResources.map((r) => r.name), [trackedResources]);
+
   const getInitials = (nameStr: string) => {
     if (!nameStr) return "NS";
-    const parts = nameStr.trim().split(" ");
+    const parts = nameStr.trim().split(/\s+/);
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
-  // Avatar bg hash colors helper
   const getAvatarColor = (name: string) => {
     const colors = [
-      "bg-blue-500", "bg-purple-500", "bg-emerald-500",
-      "bg-indigo-500", "bg-rose-500", "bg-amber-500"
+      "bg-blue-600", "bg-teal-600", "bg-indigo-600",
+      "bg-emerald-600", "bg-purple-600", "bg-rose-500", "bg-amber-600"
     ];
     let hash = 0;
     for (let i = 0; i < name.length; i++) {
@@ -2051,12 +2098,10 @@ function ArrangeResourceForm({
     return colors[index];
   };
 
-  // Helper to categorize ticket type accurately across English & Vietnamese labels
   const categorizeTicketType = (typeStr?: string | null): "healthCheck" | "techSupport" | "implementation" | "other" => {
     if (!typeStr) return "other";
     const norm = typeStr.toLowerCase().trim().replace(/[-_]/g, " ");
 
-    // Health check / Bảo trì / Maintenance / Định kỳ
     if (
       norm.includes("health") ||
       norm.includes("bảo trì") ||
@@ -2068,7 +2113,6 @@ function ArrangeResourceForm({
       return "healthCheck";
     }
 
-    // Technical support / Hỗ trợ kỹ thuật / Sự cố / Incident / Bug
     if (
       norm.includes("hỗ trợ") ||
       norm.includes("ho tro") ||
@@ -2083,7 +2127,6 @@ function ArrangeResourceForm({
       return "techSupport";
     }
 
-    // Implementation / Triển khai / Thay đổi hệ thống / Yêu cầu công việc / Tư vấn
     if (
       norm.includes("triển khai") ||
       norm.includes("trien khai") ||
@@ -2117,7 +2160,7 @@ function ArrangeResourceForm({
   const [monthlyCounts, setMonthlyCounts] = useState<{ [name: string]: number }>({});
 
   useEffect(() => {
-    if (data.assigned.length === 0) {
+    if (trackedResources.length === 0) {
       setOngoingTaskCounts([]);
       setAllTaskCounts([]);
       setMonthlyTaskCounts([]);
@@ -2135,9 +2178,8 @@ function ArrangeResourceForm({
         const currentMonth = now.getMonth();
         const currentYear = now.getFullYear();
 
-        // Helper to compute breakdown for each assignee based on filter
         const calcCounts = (filterType: "ongoing" | "all" | "monthly"): ResourceTaskCount[] => {
-          return data.assigned.map((name) => {
+          return trackedResources.map(({ name, role }) => {
             let healthCheck = 0;
             let techSupport = 0;
             let implementation = 0;
@@ -2171,6 +2213,7 @@ function ArrangeResourceForm({
 
             return {
               name,
+              role,
               healthCheck,
               techSupport,
               implementation,
@@ -2187,7 +2230,7 @@ function ArrangeResourceForm({
         const allMap: { [name: string]: number } = {};
         const monthlyMap: { [name: string]: number } = {};
 
-        data.assigned.forEach((name) => {
+        trackedNames.forEach((name) => {
           ongoingMap[name] = 0;
           allMap[name] = 0;
           monthlyMap[name] = 0;
@@ -2196,7 +2239,7 @@ function ArrangeResourceForm({
         tickets.forEach((t) => {
           const assignedNames = t.assigned ? t.assigned.split(",").map((s) => s.trim()) : [];
           assignedNames.forEach((name) => {
-            if (!data.assigned.includes(name)) return;
+            if (!trackedNames.includes(name)) return;
 
             allMap[name] = (allMap[name] || 0) + 1;
 
@@ -2225,7 +2268,7 @@ function ArrangeResourceForm({
     }
 
     loadStats();
-  }, [data.assigned]);
+  }, [trackedResources, trackedNames]);
 
   const displayTaskCounts =
     resourceFilter === "all"
@@ -2238,46 +2281,102 @@ function ArrangeResourceForm({
   const getChart1Val = (name: string) => isChart1All ? (allCounts[name] || 0) : (ongoingCounts[name] || 0);
   const getMonthlyVal = (name: string) => monthlyCounts[name] || 0;
 
-  const finalTotalChart1 = data.assigned.reduce((sum, name) => sum + getChart1Val(name), 0);
-  const finalTotalMonthly = data.assigned.reduce((sum, name) => sum + getMonthlyVal(name), 0);
-  const isRotated = data.assigned.length > 4;
+  const finalTotalChart1 = trackedNames.reduce((sum, name) => sum + getChart1Val(name), 0);
+  const finalTotalMonthly = trackedNames.reduce((sum, name) => sum + getMonthlyVal(name), 0);
+  const isRotated = trackedNames.length > 4;
 
-  // Dynamic scales for charts so bars don't overflow
-  const maxChart1Val = Math.max(1, ...data.assigned.map(getChart1Val));
+  const maxChart1Val = Math.max(1, ...trackedNames.map(getChart1Val));
   const maxChart1Scale = Math.max(6, Math.ceil(maxChart1Val * 1.25));
   const chart1GridTicks = [6, 5, 4, 3, 2, 1, 0].map(v => Math.round((v / 6) * maxChart1Scale));
 
-  const maxMonthlyVal = Math.max(1, ...data.assigned.map(getMonthlyVal));
+  const maxMonthlyVal = Math.max(1, ...trackedNames.map(getMonthlyVal));
   const maxMonthlyScale = Math.max(14, Math.ceil(maxMonthlyVal * 1.25));
   const monthlyGridTicks = [14, 12, 10, 8, 6, 4, 2, 0].map(v => Math.round((v / 14) * maxMonthlyScale));
 
   const currentMonthYearStr = `${String(new Date().getMonth() + 1).padStart(2, "0")}/${new Date().getFullYear()}`;
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 py-5 space-y-5 bg-white text-xs">
-      {/* Row 1: Assign & Following side-by-side */}
-      <div className="grid grid-cols-2 gap-6 min-w-0">
-        {/* Assign */}
-        <div className="flex items-center gap-3 min-w-0">
-          <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider w-20 shrink-0">
-            Assign <span className="text-red-500">*</span>
-          </label>
-          <div className="flex-1 min-w-0">
+    <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5 bg-slate-50/40 text-xs">
+      {/* Row 1: Professional 3-Role Assignment Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
+        {/* Card 1: Người phụ trách (Lead) */}
+        <div className="bg-white rounded-xl border border-blue-200/80 shadow-2xs flex flex-col">
+          <div className="px-3.5 py-2.5 bg-blue-50/70 border-b border-blue-100 rounded-t-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                <UserCheck size={14} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                  <span>Người phụ trách</span>
+                  <span className="text-red-500">*</span>
+                </div>
+                <p className="text-[10px] text-blue-700/80 truncate">
+                  Chịu trách nhiệm chính · Thống kê task
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold shrink-0">
+              {data.lead.length}
+            </span>
+          </div>
+          <div className="p-3 flex-1">
             <MultiSelectNhanSu
-              value={data.assigned}
-              onChange={(val) => onChange({ assigned: val })}
+              value={data.lead}
+              onChange={(val) => onChange({ lead: val })}
               disabled={!editing}
-              placeholder="Chọn nhân sự..."
+              placeholder="Chọn người phụ trách chính..."
             />
           </div>
         </div>
 
-        {/* Following */}
-        <div className="flex items-center gap-3 min-w-0">
-          <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider w-20 shrink-0">
-            Following
-          </label>
-          <div className="flex-1 min-w-0">
+        {/* Card 2: Người hỗ trợ (Supporters) */}
+        <div className="bg-white rounded-xl border border-teal-200/80 shadow-2xs flex flex-col">
+          <div className="px-3.5 py-2.5 bg-teal-50/70 border-b border-teal-100 rounded-t-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                <Users size={14} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900">Người hỗ trợ</div>
+                <p className="text-[10px] text-teal-700/80 truncate">
+                  Phối hợp xử lý · Thống kê task
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-700 text-[10px] font-bold shrink-0">
+              {data.supporters.length}
+            </span>
+          </div>
+          <div className="p-3 flex-1">
+            <MultiSelectNhanSu
+              value={data.supporters}
+              onChange={(val) => onChange({ supporters: val })}
+              disabled={!editing}
+              placeholder="Chọn người hỗ trợ xử lý..."
+            />
+          </div>
+        </div>
+
+        {/* Card 3: Người theo dõi (Followers) */}
+        <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs flex flex-col">
+          <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/70 rounded-t-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-slate-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                <Eye size={14} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900">Người theo dõi</div>
+                <p className="text-[10px] text-slate-500 truncate">
+                  Nhận thông tin tiến độ · Không tính tải
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold shrink-0">
+              {data.following.length}
+            </span>
+          </div>
+          <div className="p-3 flex-1">
             <MultiSelectNhanSu
               value={data.following}
               onChange={(val) => onChange({ following: val })}
@@ -2288,46 +2387,45 @@ function ArrangeResourceForm({
         </div>
       </div>
 
-      {/* Row 2: Table Section */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-              <ClipboardList size={14} className="text-slate-400 shrink-0" />
-              Resource Assigned status (List from "Assign")
+      {/* Row 2: Resource Workload Table (Người phụ trách + Người hỗ trợ) */}
+      <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2 flex-wrap gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xs font-bold text-slate-800 flex items-center gap-2">
+              <ClipboardList size={15} className="text-blue-600 shrink-0" />
+              <span>Thống kê công việc (Người phụ trách &amp; Người hỗ trợ)</span>
             </h3>
-            <span className="text-[10px] text-blue-600 font-semibold bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200/60">
+            <span className="text-[10px] text-blue-700 font-semibold bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200/60">
               {resourceFilter === "all" ? "Tất cả trạng thái" : resourceFilter === "monthly" ? `Tháng ${currentMonthYearStr}` : "Đang xử lý (Ongoing)"}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Filter buttons */}
-            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-semibold text-slate-600 shadow-3xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-semibold text-slate-600">
               <button
                 type="button"
                 onClick={() => setResourceFilter("ongoing")}
-                className={`px-2 py-0.5 rounded-md transition cursor-pointer ${resourceFilter === "ongoing"
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${resourceFilter === "ongoing"
                   ? "bg-blue-600 text-white font-bold shadow-xs"
                   : "hover:bg-slate-200/60 text-slate-600"
                   }`}
               >
-                Đang xử lý (Ongoing)
+                Đang xử lý
               </button>
               <button
                 type="button"
                 onClick={() => setResourceFilter("all")}
-                className={`px-2 py-0.5 rounded-md transition cursor-pointer ${resourceFilter === "all"
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${resourceFilter === "all"
                   ? "bg-blue-600 text-white font-bold shadow-xs"
                   : "hover:bg-slate-200/60 text-slate-600"
                   }`}
               >
-                Tất cả (All status)
+                Tất cả
               </button>
               <button
                 type="button"
                 onClick={() => setResourceFilter("monthly")}
-                className={`px-2 py-0.5 rounded-md transition cursor-pointer ${resourceFilter === "monthly"
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${resourceFilter === "monthly"
                   ? "bg-blue-600 text-white font-bold shadow-xs"
                   : "hover:bg-slate-200/60 text-slate-600"
                   }`}
@@ -2336,63 +2434,91 @@ function ArrangeResourceForm({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded-lg font-semibold shadow-2xs">
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-600 bg-slate-50 border border-slate-200/80 px-2.5 py-1 rounded-lg font-bold">
               <Users size={12} className="text-slate-400" />
-              <span>{data.assigned.length} resources</span>
+              <span>{trackedResources.length} nhân sự</span>
             </div>
           </div>
         </div>
 
-        <div className="border border-slate-150 rounded-xl overflow-y-auto max-h-[200px] shadow-2xs relative">
+        <div className="border border-slate-200 rounded-xl overflow-y-auto max-h-[220px] relative">
           <table className="w-full border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 text-slate-500 font-semibold">
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2 text-center font-bold w-12 border-r border-slate-100 border-b border-slate-150">#</th>
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2.5 text-left font-bold border-r border-slate-100 border-b border-slate-150">Name</th>
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2 text-center font-bold border-r border-slate-100 border-b border-slate-150">
+              <tr className="bg-slate-50 text-slate-600 font-semibold">
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2 text-center font-bold w-10 border-r border-slate-200 border-b border-slate-200">#</th>
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-3 text-left font-bold border-r border-slate-200 border-b border-slate-200">Nhân sự</th>
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2.5 text-center font-bold w-28 border-r border-slate-200 border-b border-slate-200">Vai trò</th>
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2 text-center font-bold border-r border-slate-200 border-b border-slate-200">
                   <span className="flex items-center justify-center gap-1.5">
                     <Activity size={13} className="text-emerald-500" /> Health check
                   </span>
                 </th>
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2 text-center font-bold border-r border-slate-100 border-b border-slate-150">
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2 text-center font-bold border-r border-slate-200 border-b border-slate-200">
                   <span className="flex items-center justify-center gap-1.5">
                     <Wrench size={13} className="text-blue-500" /> Technical support
                   </span>
                 </th>
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2 text-center font-bold border-r border-slate-100 border-b border-slate-150">
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2 text-center font-bold border-r border-slate-200 border-b border-slate-200">
                   <span className="flex items-center justify-center gap-1.5">
                     <Rocket size={13} className="text-purple-500" /> Implementation
                   </span>
                 </th>
-                <th className="sticky top-0 bg-slate-50 z-20 py-1.5 px-2 text-center font-bold w-24 border-b border-slate-150">
+                <th className="sticky top-0 bg-slate-50 z-20 py-2 px-2 text-center font-bold w-24 border-b border-slate-200">
                   <span className="flex items-center justify-center gap-1.5">
-                    <ClipboardList size={13} className="text-blue-600" /> Total task
+                    <ClipboardList size={13} className="text-blue-600" /> Tổng task
                   </span>
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 bg-white">
-              {displayTaskCounts.map((row, i) => (
-                <tr key={row.name} className="hover:bg-slate-50/50 transition">
-                  <td className="py-1 px-2 text-center font-bold text-slate-400 border-r border-slate-100">{i + 1}</td>
-                  <td className="py-1 px-2.5 font-bold text-slate-700 border-r border-slate-100">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`w-5.5 h-5.5 rounded-full text-white flex items-center justify-center text-[8px] font-bold shrink-0 ${getAvatarColor(row.name)}`}>
-                        {getInitials(row.name)}
-                      </span>
-                      <span className="truncate max-w-[120px]">{row.name}</span>
-                    </div>
-                  </td>
-                  <td className="py-1 px-2 text-center text-slate-600 border-r border-slate-100 font-semibold">{row.healthCheck}</td>
-                  <td className="py-1 px-2 text-center text-slate-600 border-r border-slate-100 font-semibold">{row.techSupport}</td>
-                  <td className="py-1 px-2 text-center text-slate-600 border-r border-slate-100 font-semibold">{row.implementation}</td>
-                  <td className="py-1 px-2 text-center font-extrabold text-blue-600">{row.total}</td>
-                </tr>
-              ))}
+            <tbody className="divide-y divide-slate-200/80 bg-white">
+              {displayTaskCounts.map((row, i) => {
+                const staffMeta = avatarByName.get(row.name.trim().toLowerCase());
+                return (
+                  <tr key={row.name} className="hover:bg-slate-50/70 transition">
+                    <td className="py-2 px-2 text-center font-semibold text-slate-400 border-r border-slate-200/80">{i + 1}</td>
+                    <td className="py-2 px-3 font-semibold text-slate-800 border-r border-slate-200/80">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-6 h-6 rounded-full text-white flex items-center justify-center text-[9px] font-bold shrink-0 overflow-hidden ring-2 ${
+                            row.role === "lead" ? "ring-blue-200" : "ring-teal-200"
+                          } ${staffMeta?.avatarUrl ? "bg-slate-100" : getAvatarColor(row.name)}`}
+                        >
+                          {staffMeta?.avatarUrl ? (
+                            <img src={staffMeta.avatarUrl} alt={row.name} className="w-full h-full object-cover" />
+                          ) : (
+                            getInitials(row.name)
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-slate-800">{row.name}</div>
+                          {staffMeta?.department && (
+                            <div className="text-[10px] text-slate-400 font-normal truncate">{staffMeta.department}</div>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2 px-2.5 text-center border-r border-slate-200/80">
+                      {row.role === "lead" ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold whitespace-nowrap">
+                          Phụ trách
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold whitespace-nowrap">
+                          Hỗ trợ
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-center text-slate-600 border-r border-slate-200/80 font-semibold tabular-nums">{row.healthCheck}</td>
+                    <td className="py-2 px-2 text-center text-slate-600 border-r border-slate-200/80 font-semibold tabular-nums">{row.techSupport}</td>
+                    <td className="py-2 px-2 text-center text-slate-600 border-r border-slate-200/80 font-semibold tabular-nums">{row.implementation}</td>
+                    <td className="py-2 px-2 text-center font-extrabold text-blue-600 tabular-nums">{row.total}</td>
+                  </tr>
+                );
+              })}
               {displayTaskCounts.length === 0 && (
-                <tr className="h-10">
-                  <td colSpan={6} className="text-center text-slate-400 italic bg-slate-50/20">
-                    Chưa phân công nhân sự
+                <tr className="h-12">
+                  <td colSpan={7} className="text-center text-slate-400 italic bg-slate-50/30">
+                    Chưa phân công Người phụ trách hoặc Người hỗ trợ
                   </td>
                 </tr>
               )}
@@ -2402,30 +2528,28 @@ function ArrangeResourceForm({
       </div>
 
       {/* Row 3: Charts Section (Side-by-side) */}
-      <div className="grid grid-cols-2 gap-6 pt-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Left Chart: Tasks Ongoing / All */}
-        <div className={`border border-slate-150 rounded-2xl bg-white p-4 shadow-2xs transition-all duration-200 ${isRotated ? "space-y-11 pb-5" : "space-y-4"
+        <div className={`border border-slate-200/80 rounded-xl bg-white p-4 shadow-2xs transition-all duration-200 ${isRotated ? "space-y-11 pb-5" : "space-y-4"
           }`}>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              <span>{isChart1All ? "Total Tasks by Assignee" : "Tasks Ongoing by Assignee"}</span>
-              <span title={isChart1All ? "Tổng công việc tất cả trạng thái" : "Số lượng công việc đang xử lý"}><HelpCircle size={12} className="text-slate-400 cursor-help" /></span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+              <span>{isChart1All ? "Tổng task theo nhân sự" : "Task đang xử lý theo nhân sự"}</span>
+              <span title={isChart1All ? "Tổng công việc tất cả trạng thái (Phụ trách & Hỗ trợ)" : "Số lượng công việc đang xử lý (Phụ trách & Hỗ trợ)"}><HelpCircle size={12} className="text-slate-400 cursor-help" /></span>
             </div>
             <div className="flex items-center gap-1">
               <select
                 value={isChart1All ? "all" : "ongoing"}
                 onChange={(e) => setResourceFilter(e.target.value as any)}
-                className="text-[9px] font-bold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-lg shadow-3xs cursor-pointer focus:outline-none"
+                className="text-[10px] font-bold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-lg cursor-pointer focus:outline-none"
               >
-                <option value="ongoing">Ongoing (Đang xử lý)</option>
-                <option value="all">All status (Tất cả)</option>
+                <option value="ongoing">Đang xử lý</option>
+                <option value="all">Tất cả trạng thái</option>
               </select>
             </div>
           </div>
 
-          {/* Bar Chart Area */}
           <div className="relative h-36 w-full flex items-end justify-around border-b border-slate-200 pl-6 pb-2.5 pr-2">
-            {/* Background Grid Lines */}
             <div className="absolute inset-0 flex flex-col justify-between pointer-events-none text-[8px] text-slate-400/80 pt-1 pb-2.5">
               {chart1GridTicks.map((val, idx) => (
                 <div key={idx} className="w-full flex items-center gap-2">
@@ -2435,30 +2559,33 @@ function ArrangeResourceForm({
               ))}
             </div>
 
-            {/* Bars */}
-            {data.assigned.map((name, i) => {
+            {trackedResources.map(({ name, role }) => {
               const val = getChart1Val(name);
               const heightPercent = Math.min(100, Math.max(0, (val / maxChart1Scale) * 100));
-              const barColor = i % 2 === 0 ? "bg-emerald-500/85 hover:bg-emerald-500" : "bg-purple-400/85 hover:bg-purple-400";
+              const barColor =
+                role === "lead"
+                  ? "bg-blue-500/85 hover:bg-blue-600"
+                  : "bg-teal-500/85 hover:bg-teal-600";
               return (
                 <div key={name} className="flex flex-col items-center z-10 overflow-visible relative">
                   <div className="relative w-8 flex flex-col justify-end" style={{ height: "100px" }}>
                     <div
                       className={`w-full rounded-t-sm transition-all duration-500 relative ${barColor}`}
                       style={{ height: `${heightPercent}%` }}
+                      title={`${name} (${role === "lead" ? "Phụ trách" : "Hỗ trợ"}): ${val} task`}
                     >
                       <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-slate-700">
                         {val}
                       </span>
                     </div>
                   </div>
-                  {/* Rotating Name label */}
                   <div className="h-4 relative overflow-visible mt-2 flex justify-center w-full">
                     <span
-                      className={`text-[8px] font-bold text-slate-500 whitespace-nowrap absolute transition-transform duration-200 ${isRotated
+                      className={`text-[8px] font-bold text-slate-600 whitespace-nowrap absolute transition-transform duration-200 ${isRotated
                         ? "origin-top-left rotate-[40deg] translate-x-1.5 translate-y-1 block max-w-none text-left"
-                        : "truncate max-w-[65px] text-center"
+                        : "truncate max-w-[75px] text-center"
                         }`}
+                      title={name}
                     >
                       {name}
                     </span>
@@ -2468,31 +2595,28 @@ function ArrangeResourceForm({
             })}
           </div>
 
-          {/* Summary */}
-          <div className="flex items-center justify-between border border-slate-100 rounded-xl bg-slate-50/20 px-3 py-2 shadow-3xs">
-            <span className="flex items-center gap-1.5 text-[10px] text-slate-500 font-semibold">
-              <User size={12} className="text-slate-400" /> {isChart1All ? "Total tasks (All status)" : "Total ongoing tasks"}
+          <div className="flex items-center justify-between border border-slate-100 rounded-xl bg-slate-50/50 px-3 py-2">
+            <span className="flex items-center gap-1.5 text-[10px] text-slate-600 font-semibold">
+              <User size={12} className="text-slate-400" /> {isChart1All ? "Tổng task (Tất cả)" : "Tổng task đang xử lý"}
             </span>
-            <span className="text-xs font-bold text-emerald-600">{finalTotalChart1}</span>
+            <span className="text-xs font-bold text-blue-600 tabular-nums">{finalTotalChart1}</span>
           </div>
         </div>
 
         {/* Right Chart: Monthly Total Tasks */}
-        <div className={`border border-slate-150 rounded-2xl bg-white p-4 shadow-2xs transition-all duration-200 ${isRotated ? "space-y-11 pb-5" : "space-y-4"
+        <div className={`border border-slate-200/80 rounded-xl bg-white p-4 shadow-2xs transition-all duration-200 ${isRotated ? "space-y-11 pb-5" : "space-y-4"
           }`}>
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              <span>Total Tasks in this Month by Assignee</span>
-              <span title="Tổng công việc trong tháng này"><HelpCircle size={12} className="text-slate-400 cursor-help" /></span>
+            <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+              <span>Tổng task trong tháng theo nhân sự</span>
+              <span title="Tổng công việc trong tháng này (Phụ trách & Hỗ trợ)"><HelpCircle size={12} className="text-slate-400 cursor-help" /></span>
             </div>
-            <div className="flex items-center gap-1 text-[9px] font-bold text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-lg shadow-3xs">
-              {currentMonthYearStr} <ChevronDown size={10} className="text-slate-400" />
+            <div className="flex items-center gap-1 text-[10px] font-bold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-lg">
+              {currentMonthYearStr}
             </div>
           </div>
 
-          {/* Bar Chart Area */}
           <div className="relative h-36 w-full flex items-end justify-around border-b border-slate-200 pl-6 pb-2.5 pr-2">
-            {/* Background Grid Lines */}
             <div className="absolute inset-0 flex flex-col justify-between pointer-events-none text-[8px] text-slate-400/80 pt-1 pb-2.5">
               {monthlyGridTicks.map((val, idx) => (
                 <div key={idx} className="w-full flex items-center gap-2">
@@ -2502,30 +2626,33 @@ function ArrangeResourceForm({
               ))}
             </div>
 
-            {/* Bars */}
-            {data.assigned.map((name, i) => {
+            {trackedResources.map(({ name, role }) => {
               const val = getMonthlyVal(name);
               const heightPercent = Math.min(100, Math.max(0, (val / maxMonthlyScale) * 100));
-              const barColor = i % 2 === 0 ? "bg-emerald-500/85 hover:bg-emerald-500" : "bg-purple-400/85 hover:bg-purple-400";
+              const barColor =
+                role === "lead"
+                  ? "bg-emerald-500/85 hover:bg-emerald-600"
+                  : "bg-indigo-400/85 hover:bg-indigo-500";
               return (
                 <div key={name} className="flex flex-col items-center z-10 overflow-visible relative">
                   <div className="relative w-8 flex flex-col justify-end" style={{ height: "100px" }}>
                     <div
                       className={`w-full rounded-t-sm transition-all duration-500 relative ${barColor}`}
                       style={{ height: `${heightPercent}%` }}
+                      title={`${name} (${role === "lead" ? "Phụ trách" : "Hỗ trợ"}): ${val} task tháng ${currentMonthYearStr}`}
                     >
                       <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-slate-700">
                         {val}
                       </span>
                     </div>
                   </div>
-                  {/* Rotating Name label */}
                   <div className="h-4 relative overflow-visible mt-2 flex justify-center w-full">
                     <span
-                      className={`text-[8px] font-bold text-slate-500 whitespace-nowrap absolute transition-transform duration-200 ${isRotated
+                      className={`text-[8px] font-bold text-slate-600 whitespace-nowrap absolute transition-transform duration-200 ${isRotated
                         ? "origin-top-left rotate-[40deg] translate-x-1.5 translate-y-1 block max-w-none text-left"
-                        : "truncate max-w-[65px] text-center"
+                        : "truncate max-w-[75px] text-center"
                         }`}
+                      title={name}
                     >
                       {name}
                     </span>
@@ -2535,12 +2662,11 @@ function ArrangeResourceForm({
             })}
           </div>
 
-          {/* Summary */}
-          <div className="flex items-center justify-between border border-slate-100 rounded-xl bg-slate-50/20 px-3 py-2 shadow-3xs">
-            <span className="flex items-center gap-1.5 text-[10px] text-slate-500 font-semibold">
-              <User size={12} className="text-slate-400" /> Total tasks in month
+          <div className="flex items-center justify-between border border-slate-100 rounded-xl bg-slate-50/50 px-3 py-2">
+            <span className="flex items-center gap-1.5 text-[10px] text-slate-600 font-semibold">
+              <User size={12} className="text-slate-400" /> Tổng task trong tháng
             </span>
-            <span className="text-xs font-bold text-emerald-600">{finalTotalMonthly}</span>
+            <span className="text-xs font-bold text-emerald-600 tabular-nums">{finalTotalMonthly}</span>
           </div>
         </div>
       </div>
@@ -5239,7 +5365,7 @@ export default function TicketFormModal({
 
   /* ── Form 3: Arrange Resource data ── */
   const [arrangeData, setArrangeData] = useState<ArrangeFormData>({
-    assigned: [], following: [],
+    lead: [], supporters: [], following: [],
   });
 
   /* ── Form 4: Troubleshoot data ── */
@@ -5439,7 +5565,7 @@ export default function TicketFormModal({
         saleRemark: initialRemark,
         healthCheckRound: "",
         projectId: (ticket as any)?.project_id || (ticket as any)?.projectId || "",
-      }); setArrangeData({ assigned: [], following: [] });
+      }); setArrangeData({ lead: [], supporters: [], following: [] });
       setTroubleshootData({ holdTime: "", unholdTime: "", holdReason: "", runbook: "", newUpdate: "" });
       setUpdatesLog([]);
       setOnsite("");
@@ -5534,6 +5660,7 @@ export default function TicketFormModal({
       let customerConfirm = "";
       let reportUrl = ticket.document_link || "";
       let reportObj: any = {};
+      let parsedResourceRoles: { lead?: string[]; supporters?: string[] } | null = null;
 
       if (ticket.remark) {
         try {
@@ -5543,6 +5670,9 @@ export default function TicketFormModal({
             healthCheckRound = parsed.healthCheckRound || "";
             if (parsed.projectId && !initialProjectId) {
               initialProjectId = parsed.projectId;
+            }
+            if (parsed.resourceRoles && typeof parsed.resourceRoles === 'object') {
+              parsedResourceRoles = parsed.resourceRoles;
             }
             if (parsed.finished) {
               briefSummary = parsed.finished.briefSummary || "";
@@ -5604,11 +5734,33 @@ export default function TicketFormModal({
         healthCheckRound: healthCheckRound,
         projectId: initialProjectId,
       });
-      /* Pre-populate Arrange Resource form */
+      /* Pre-populate Arrange Resource form (Người phụ trách, Người hỗ trợ, Người theo dõi) */
       const assignedArr = ticket.assigned ? ticket.assigned.split(",").map((s) => s.trim()).filter(Boolean) : [];
       const followingArr = ticket.following ? ticket.following.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      let leadArr: string[] = [];
+      let supportersArr: string[] = [];
+      if (parsedResourceRoles && (Array.isArray(parsedResourceRoles.lead) || Array.isArray(parsedResourceRoles.supporters))) {
+        leadArr = Array.isArray(parsedResourceRoles.lead)
+          ? parsedResourceRoles.lead.map((s) => String(s || "").trim()).filter(Boolean)
+          : [];
+        supportersArr = Array.isArray(parsedResourceRoles.supporters)
+          ? parsedResourceRoles.supporters.map((s) => String(s || "").trim()).filter(Boolean)
+          : [];
+        const known = new Set([...leadArr, ...supportersArr].map((s) => s.toLowerCase()));
+        assignedArr.forEach((n) => {
+          if (!known.has(n.toLowerCase())) {
+            if (leadArr.length === 0) leadArr.push(n);
+            else supportersArr.push(n);
+            known.add(n.toLowerCase());
+          }
+        });
+      } else if (assignedArr.length > 0) {
+        leadArr = [assignedArr[0]];
+        supportersArr = assignedArr.slice(1);
+      }
       setArrangeData({
-        assigned: assignedArr,
+        lead: leadArr,
+        supporters: supportersArr,
         following: followingArr,
       });
 
@@ -5984,6 +6136,10 @@ export default function TicketFormModal({
             saleRemark: checkData.saleRemark || "",
             healthCheckRound: checkData.healthCheckRound || "",
             projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
             finished: {
               briefSummary: finishedData.briefSummary,
               currentStatus: finishedData.currentStatus,
@@ -5997,9 +6153,21 @@ export default function TicketFormModal({
         if (error) { alert("Lỗi lưu contract: " + (error.message || String(error))); return; }
 
       } else if (currentStep === "arrange") {
+        const combinedAssigned = getCombinedAssignedList(arrangeData);
         const { error } = await safeTicketUpdate(dbId, {
-          assigned: arrangeData.assigned.join(", ") || null,
+          assigned: combinedAssigned.join(", ") || null,
           following: arrangeData.following.join(", ") || null,
+          remark: JSON.stringify({
+            saleRemark: checkData.saleRemark || "",
+            healthCheckRound: checkData.healthCheckRound || "",
+            projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
+            finished: finishedData,
+            report: reportingData,
+          }),
           progress: progressStr,
           updated_at: new Date().toISOString(),
         });
@@ -6049,6 +6217,10 @@ export default function TicketFormModal({
             saleRemark: checkData.saleRemark || "",
             healthCheckRound: checkData.healthCheckRound || "",
             projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
             finished: finishedData,
             report: reportingData
           }),
@@ -6107,7 +6279,7 @@ export default function TicketFormModal({
         if (!createData.priority) { alert("Vui lòng chọn Priority"); return; }
       } else if (currentStep === "arrange") {
         /* Validate */
-        if (arrangeData.assigned.length === 0) { alert("Vui lòng chọn ít nhất 1 nhân sự Assign"); return; }
+        if (arrangeData.lead.length === 0) { alert("Vui lòng chọn ít nhất 1 Người phụ trách"); return; }
       }
 
       const nextCompleted = new Set(completedSteps);
@@ -6239,6 +6411,10 @@ export default function TicketFormModal({
             saleRemark: checkData.saleRemark || "",
             healthCheckRound: checkData.healthCheckRound || "",
             projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
             finished: {
               briefSummary: finishedData.briefSummary,
               currentStatus: finishedData.currentStatus,
@@ -6253,9 +6429,21 @@ export default function TicketFormModal({
 
       } else if (currentStep === "arrange") {
         if (!dbId) { alert("Không tìm thấy ticket ID"); return; }
+        const combinedAssigned = getCombinedAssignedList(arrangeData);
         const { error } = await safeTicketUpdate(dbId, {
-          assigned: arrangeData.assigned.join(", ") || null,
+          assigned: combinedAssigned.join(", ") || null,
           following: arrangeData.following.join(", ") || null,
+          remark: JSON.stringify({
+            saleRemark: checkData.saleRemark || "",
+            healthCheckRound: checkData.healthCheckRound || "",
+            projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
+            finished: finishedData,
+            report: reportingData,
+          }),
           progress: progressStr,
           updated_at: new Date().toISOString(),
         });
@@ -6310,6 +6498,10 @@ export default function TicketFormModal({
             saleRemark: checkData.saleRemark || "",
             healthCheckRound: checkData.healthCheckRound || "",
             projectId: checkData.projectId || "",
+            resourceRoles: {
+              lead: arrangeData.lead,
+              supporters: arrangeData.supporters,
+            },
             finished: finishedData,
             report: reportingData
           }),
@@ -6682,8 +6874,8 @@ export default function TicketFormModal({
         ticketId={ticket?.ticket_id || savedTicketCode || savedTicketId}
         ticketTitle={ticket?.title || createData.title}
         assigned={
-          arrangeData.assigned.length > 0
-            ? arrangeData.assigned.join(", ")
+          getCombinedAssignedList(arrangeData).length > 0
+            ? getCombinedAssignedList(arrangeData).join(", ")
             : (ticket?.assigned || "")
         }
         following={
@@ -6768,6 +6960,7 @@ export default function TicketFormModal({
             editing={editing}
             data={arrangeData}
             onChange={(patch) => setArrangeData((p) => ({ ...p, ...patch }))}
+            nhanSuList={nhanSuList}
           />
         )}
         {currentStep === "troubleshoot" && (
