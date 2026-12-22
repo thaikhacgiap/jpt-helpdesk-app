@@ -30,8 +30,8 @@ export default function NhanSuPage() {
   const [stats, setStats] = useState({ total: 0, withPhone: 0, withEmail: 0, departments: 0 });
   const tableRef = useRef<any>(null);
 
-  const loadStats = async () => {
-    const data = await fetchNhanSu();
+  const loadStats = async (forceRefresh = false) => {
+    const data = await fetchNhanSu(forceRefresh);
     const withPhone = data.filter(ns => !!ns.so_dien_thoai && ns.so_dien_thoai.trim() !== "").length;
     const withEmail = data.filter(ns => !!ns.email && ns.email.trim() !== "").length;
     const uniqueDepts = new Set(data.map(ns => ns.bo_phan?.trim()).filter(Boolean));
@@ -47,8 +47,8 @@ export default function NhanSuPage() {
 
   const handleModalSuccess = () => {
     invalidateCache("nhan_su");
-    tableRef.current?.loadNhanSu?.();
-    loadStats();
+    tableRef.current?.loadNhanSu?.(true);
+    loadStats(true);
   };
 
   const handleEdit = (ns: NhanSu) => {

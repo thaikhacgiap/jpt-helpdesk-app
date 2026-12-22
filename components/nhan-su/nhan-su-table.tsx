@@ -15,10 +15,10 @@ const NhanSuTable = forwardRef<any, NhanSuTableProps>(({ onRefresh, onEdit, sear
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const loadNhanSu = async () => {
+  const loadNhanSu = async (forceRefresh = false) => {
     try {
       setLoading(true);
-      const data = await fetchNhanSu();
+      const data = await fetchNhanSu(forceRefresh);
       setNhanSuList(data);
     } catch (error) {
       console.error("Error loading nhân sự:", error);

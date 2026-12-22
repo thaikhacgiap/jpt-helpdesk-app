@@ -72,14 +72,12 @@ export async function generateNextMaNhanSu(): Promise<string> {
   const { data, error } = await supabase
     .from('nhan_su')
     .select('ma_nhan_su')
-    .order('created_at', { ascending: false })
-    .limit(100)
 
   if (error || !data || data.length === 0) return 'NS-001'
 
   let max = 0
   for (const row of data) {
-    const match = (row.ma_nhan_su as string)?.match(/NS-(\d+)/)
+    const match = (row.ma_nhan_su as string)?.match(/NS-(\d+)/i)
     if (match) {
       const n = parseInt(match[1], 10)
       if (n > max) max = n
@@ -232,13 +230,14 @@ export async function deleteNhanSu(id: string): Promise<{ success: boolean; erro
   }
 }
 
-// Upsert Nhan Su from Import
+// Upsert Nhan Su from Import (Cập nhật mới & Bổ sung)
 export async function upsertNhanSuFromImport(
   ns: Partial<NhanSu> & { ten_nhan_su?: string }
 ): Promise<{ success: boolean; action?: 'created' | 'updated'; error?: string }> {
   try {
-    const ma_nhan_su = ns.ma_nhan_su?.trim()
-    const ten_nhan_su = ns.ten_nhan_su?.trim() || ''
+    const ma_nhan_su = (ns.ma_nhan_su || '').trim().slice(0, 20)
+    const ten_nhan_su = (ns.ten_nhan_su || '').trim()
+    const email = (ns.email || '').trim()
 
     let existingRow: any = null
 
@@ -246,27 +245,27 @@ export async function upsertNhanSuFromImport(
       const { data } = await supabase
         .from('nhan_su')
         .select('*')
-        .eq('ma_nhan_su', ma_nhan_su)
-        .maybeSingle()
-      if (data) existingRow = data
+        .ilike('ma_nhan_su', ma_nhan_su)
+        .limit(1)
+      if (data && data.length > 0) existingRow = data[0]
     }
 
-    if (!existingRow && ns.email?.trim()) {
+    if (!existingRow && email) {
       const { data } = await supabase
         .from('nhan_su')
         .select('*')
-        .eq('email', ns.email.trim())
-        .maybeSingle()
-      if (data) existingRow = data
+        .ilike('email', email)
+        .limit(1)
+      if (data && data.length > 0) existingRow = data[0]
     }
 
-    if (!existingRow && ten_nhan_su) {
+    if (!existingRow && ten_nhan_su && !/^NS-\d+$/i.test(ten_nhan_su)) {
       const { data } = await supabase
         .from('nhan_su')
         .select('*')
         .ilike('ten_nhan_su', ten_nhan_su)
-        .maybeSingle()
-      if (data) existingRow = data
+        .limit(1)
+      if (data && data.length > 0) existingRow = data[0]
     }
 
     if (existingRow) {
@@ -274,17 +273,23 @@ export async function upsertNhanSuFromImport(
         updated_at: new Date().toISOString()
       }
 
-      // STRICT: Only update name if incoming name is non-empty and not just a code
-      if (ten_nhan_su && ten_nhan_su.trim() !== "" && !ten_nhan_su.startsWith("NS-")) {
-        payload.ten_nhan_su = ten_nhan_su.trim()
+      // Update name when non-empty and not a pure code
+      if (ten_nhan_su && !/^NS-\d+$/i.test(ten_nhan_su)) {
+        payload.ten_nhan_su = ten_nhan_su
       }
-      if (ns.bo_phan !== undefined && ns.bo_phan.trim() !== '') payload.bo_phan = ns.bo_phan.trim()
-      if (ns.chuc_vu !== undefined && ns.chuc_vu.trim() !== '') payload.chuc_vu = ns.chuc_vu.trim()
-      if (ns.phu_trach !== undefined && ns.phu_trach.trim() !== '') payload.phu_trach = ns.phu_trach.trim()
-      if (ns.ngay_sinh !== undefined) payload.ngay_sinh = sanitizeDate(ns.ngay_sinh)
-      if (ns.so_cccd !== undefined && ns.so_cccd.trim() !== '') payload.so_cccd = ns.so_cccd.trim()
-      if (ns.cap_ngay !== undefined) payload.cap_ngay = sanitizeDate(ns.cap_ngay)
-      if (ns.email !== undefined && ns.email.trim() !== '') payload.email = ns.email.trim()
+      if (ns.bo_phan !== undefined && ns.bo_phan.trim() !== '') payload.bo_phan = ns.bo_phan.trim().slice(0, 100)
+      if (ns.chuc_vu !== undefined && ns.chuc_vu.trim() !== '') payload.chuc_vu = ns.chuc_vu.trim().slice(0, 100)
+      if (ns.phu_trach !== undefined && ns.phu_trach.trim() !== '') payload.phu_trach = ns.phu_trach.trim().slice(0, 255)
+      if (ns.ngay_sinh !== undefined && String(ns.ngay_sinh || '').trim() !== '') {
+        const parsedDob = sanitizeDate(ns.ngay_sinh)
+        if (parsedDob) payload.ngay_sinh = parsedDob
+      }
+      if (ns.so_cccd !== undefined && ns.so_cccd.trim() !== '') payload.so_cccd = ns.so_cccd.trim().slice(0, 20)
+      if (ns.cap_ngay !== undefined && String(ns.cap_ngay || '').trim() !== '') {
+        const parsedCap = sanitizeDate(ns.cap_ngay)
+        if (parsedCap) payload.cap_ngay = parsedCap
+      }
+      if (email !== '') payload.email = email
       if (ns.so_dien_thoai !== undefined && ns.so_dien_thoai.trim() !== '') payload.so_dien_thoai = ns.so_dien_thoai.trim()
       if (ns.dia_chi !== undefined && ns.dia_chi.trim() !== '') payload.dia_chi = ns.dia_chi.trim()
 
@@ -298,22 +303,22 @@ export async function upsertNhanSuFromImport(
       return { success: true, action: 'updated' }
     } else {
       const finalCode = ma_nhan_su || await generateNextMaNhanSu()
-      const finalName = (ten_nhan_su && !ten_nhan_su.startsWith("NS-")) ? ten_nhan_su : `Nhân viên ${finalCode}`
+      const finalName = (ten_nhan_su && !/^NS-\d+$/i.test(ten_nhan_su)) ? ten_nhan_su : `Nhân viên ${finalCode}`
 
       const { error } = await supabase
         .from('nhan_su')
         .insert([{
           ma_nhan_su: finalCode,
           ten_nhan_su: finalName,
-          bo_phan: ns.bo_phan || '',
-          chuc_vu: ns.chuc_vu || '',
-          phu_trach: ns.phu_trach || '',
+          bo_phan: (ns.bo_phan || '').trim().slice(0, 100),
+          chuc_vu: (ns.chuc_vu || '').trim().slice(0, 100),
+          phu_trach: (ns.phu_trach || '').trim().slice(0, 255),
           ngay_sinh: sanitizeDate(ns.ngay_sinh),
-          so_cccd: ns.so_cccd || '',
+          so_cccd: (ns.so_cccd || '').trim().slice(0, 20),
           cap_ngay: sanitizeDate(ns.cap_ngay),
-          email: ns.email || '',
-          so_dien_thoai: ns.so_dien_thoai || '',
-          dia_chi: ns.dia_chi || '',
+          email: email,
+          so_dien_thoai: (ns.so_dien_thoai || '').trim(),
+          dia_chi: (ns.dia_chi || '').trim(),
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString()
         }])
@@ -324,5 +329,142 @@ export async function upsertNhanSuFromImport(
     }
   } catch (err: any) {
     return { success: false, error: err.message || 'Lỗi upsert nhân sự' }
+  }
+}
+
+// Replace ALL Nhan Su records from Import (Thay thế toàn bộ)
+export async function replaceAllNhanSuFromImport(
+  items: Array<Partial<NhanSu> & { ten_nhan_su?: string }>,
+  onProgress?: (pct: number) => void
+): Promise<{
+  success: boolean
+  created: number
+  errors: number
+  errorMessages: string[]
+}> {
+  const errorMessages: string[] = []
+  const usedCodes = new Set<string>()
+  let autoSeq = 1
+
+  const nextUniqueCode = (): string => {
+    while (true) {
+      const candidate = `NS-${String(autoSeq++).padStart(3, '0')}`
+      if (!usedCodes.has(candidate.toUpperCase())) {
+        usedCodes.add(candidate.toUpperCase())
+        return candidate
+      }
+    }
+  }
+
+  // First reserve all explicit codes from the file
+  items.forEach((item) => {
+    const rawCode = (item.ma_nhan_su || '').trim().slice(0, 20)
+    if (rawCode) {
+      const m = rawCode.match(/^NS-(\d+)$/i)
+      if (m) {
+        const n = parseInt(m[1], 10)
+        if (n >= autoSeq) autoSeq = n + 1
+      }
+    }
+  })
+
+  const nowIso = new Date().toISOString()
+  const preparedRows: any[] = []
+
+  items.forEach((ns, idx) => {
+    const rawName = (ns.ten_nhan_su || '').trim()
+    const rawCode = (ns.ma_nhan_su || '').trim().slice(0, 20)
+    if (!rawName && !rawCode) return
+
+    let finalCode = rawCode
+    if (!finalCode || usedCodes.has(finalCode.toUpperCase())) {
+      finalCode = nextUniqueCode()
+    } else {
+      usedCodes.add(finalCode.toUpperCase())
+    }
+
+    const finalName = rawName && !/^NS-\d+$/i.test(rawName) ? rawName : `Nhân viên ${finalCode}`
+
+    preparedRows.push({
+      ma_nhan_su: finalCode,
+      ten_nhan_su: finalName,
+      bo_phan: (ns.bo_phan || '').trim().slice(0, 100),
+      chuc_vu: (ns.chuc_vu || '').trim().slice(0, 100),
+      phu_trach: (ns.phu_trach || '').trim().slice(0, 255),
+      ngay_sinh: sanitizeDate(ns.ngay_sinh),
+      so_cccd: (ns.so_cccd || '').trim().slice(0, 20),
+      cap_ngay: sanitizeDate(ns.cap_ngay),
+      email: (ns.email || '').trim(),
+      so_dien_thoai: (ns.so_dien_thoai || '').trim(),
+      dia_chi: (ns.dia_chi || '').trim(),
+      created_at: new Date(Date.now() + idx).toISOString(),
+      updated_at: nowIso,
+    })
+  })
+
+  if (preparedRows.length === 0) {
+    return {
+      success: false,
+      created: 0,
+      errors: 1,
+      errorMessages: ['Không có dòng nhân sự hợp lệ nào để thay thế.'],
+    }
+  }
+
+  onProgress?.(15)
+
+  // Delete all existing nhan_su rows
+  const { error: deleteError } = await supabase
+    .from('nhan_su')
+    .delete()
+    .not('id', 'is', null)
+
+  if (deleteError) {
+    return {
+      success: false,
+      created: 0,
+      errors: preparedRows.length,
+      errorMessages: [`Không thể xóa dữ liệu nhân sự cũ: ${deleteError.message}`],
+    }
+  }
+
+  onProgress?.(35)
+
+  // Insert in chunks of 50 with row-by-row fallback on chunk error
+  let created = 0
+  let errors = 0
+  const CHUNK_SIZE = 50
+
+  for (let start = 0; start < preparedRows.length; start += CHUNK_SIZE) {
+    const chunk = preparedRows.slice(start, start + CHUNK_SIZE)
+    const { error: chunkErr } = await supabase.from('nhan_su').insert(chunk)
+
+    if (!chunkErr) {
+      created += chunk.length
+    } else {
+      // Fallback row-by-row to salvage valid rows and pinpoint exact failures
+      for (const row of chunk) {
+        const { error: rowErr } = await supabase.from('nhan_su').insert([row])
+        if (rowErr) {
+          errors++
+          if (errorMessages.length < 5) {
+            errorMessages.push(`${row.ma_nhan_su} (${row.ten_nhan_su}): ${rowErr.message}`)
+          }
+        } else {
+          created++
+        }
+      }
+    }
+
+    const done = Math.min(preparedRows.length, start + CHUNK_SIZE)
+    onProgress?.(35 + Math.round((done / preparedRows.length) * 65))
+  }
+
+  invalidateCache('nhan_su')
+  return {
+    success: created > 0,
+    created,
+    errors,
+    errorMessages,
   }
 }

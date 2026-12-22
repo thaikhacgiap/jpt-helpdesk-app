@@ -8,6 +8,19 @@ function findHeaderRowIndex(allRows: string[][]): number {
 
   const KNOWN_KEYWORDS = [
     "stt", "no", "số tt", "số thứ tự", "index",
+    // Nhân sự / HR / CRM
+    "mã nhân sự", "mã nv", "mã nhân viên", "manv", "ma_nhan_su",
+    "họ và tên", "họ tên", "họ & tên", "tên nhân sự", "tên nhân viên", "tên cán bộ", "ten_nhan_su", "full name", "fullname",
+    "bộ phận", "phòng ban", "đơn vị", "khối", "bo_phan", "department",
+    "chức vụ", "chức danh", "chuc_vu", "position", "role",
+    "ngày sinh", "ngay_sinh", "dob", "birthday",
+    "số cccd", "cccd", "cmnd", "số cmnd", "so_cccd",
+    "cấp ngày", "ngày cấp", "cap_ngay",
+    "email", "mail", "hòm thư",
+    "số điện thoại", "điện thoại", "sđt", "sdt", "so_dien_thoai", "phone", "mobile",
+    "địa chỉ", "dia_chi", "address",
+    "khách hàng", "customer", "hợp đồng", "contract",
+    // Project plan
     "công việc", "tên công việc", "nội dung", "hạng mục", "task", "title", "name",
     "loại dòng", "loại", "phase", "giai đoạn", "level", "cấp",
     "thời gian bắt đầu", "ngày bắt đầu", "bắt đầu", "start date", "start",
@@ -172,6 +185,60 @@ function parseCsvBuffer(buffer: Buffer): { headers: string[]; rows: any[] } {
   return { headers, rows };
 }
 
+function extractCellString(cell: ExcelJS.Cell): string {
+  const val: any = cell.value;
+  if (val === null || val === undefined) return "";
+
+  if (val instanceof Date) {
+    if (!isNaN(val.getTime())) {
+      const y = val.getUTCFullYear();
+      const m = String(val.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(val.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+    return "";
+  }
+
+  if (typeof val === "object") {
+    // Rich text
+    if (Array.isArray(val.richText)) {
+      return val.richText.map((part: any) => part?.text || "").join("").trim();
+    }
+    // Hyperlink (e.g. mailto:user@company.vn)
+    if (typeof val.text === "string" || typeof val.hyperlink === "string") {
+      if (val.text && typeof val.text === "object" && Array.isArray(val.text.richText)) {
+        return val.text.richText.map((part: any) => part?.text || "").join("").trim();
+      }
+      const rawText = typeof val.text === "string" && val.text.trim() ? val.text.trim() : "";
+      if (rawText) return rawText.replace(/^mailto:/i, "").trim();
+      if (typeof val.hyperlink === "string") return val.hyperlink.replace(/^mailto:/i, "").trim();
+    }
+    // Formula cell
+    if ("result" in val) {
+      const r = val.result;
+      if (r === null || r === undefined) return "";
+      if (r instanceof Date && !isNaN(r.getTime())) {
+        const y = r.getUTCFullYear();
+        const m = String(r.getUTCMonth() + 1).padStart(2, "0");
+        const d = String(r.getUTCDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      }
+      if (typeof r === "object" && "error" in r) return "";
+      return String(r).trim();
+    }
+  }
+
+  try {
+    if (cell.text !== undefined && cell.text !== null && String(cell.text).trim() !== "") {
+      return String(cell.text).trim();
+    }
+  } catch {
+    // Fallback to raw value if cell.text getter throws on complex values
+  }
+
+  return String(val).trim();
+}
+
 async function parseExcelBuffer(
   buffer: Buffer,
   targetSheetName?: string
@@ -202,12 +269,7 @@ async function parseExcelBuffer(
   worksheet.eachRow({ includeEmpty: false }, (row) => {
     const vals: string[] = [];
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      // ExcelJS cell.values are 1-indexed
-      let v = cell.text !== undefined && cell.text !== null ? cell.text : String(cell.value || "");
-      if (cell.type === ExcelJS.ValueType.Date && cell.value instanceof Date) {
-        v = cell.value.toISOString().slice(0, 10);
-      }
-      vals[colNumber - 1] = String(v).trim();
+      vals[colNumber - 1] = extractCellString(cell);
     });
     // Fill gaps
     for (let i = 0; i < vals.length; i++) {
@@ -314,8 +376,18 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("parse-file error:", err);
+    const rawMsg = String(err?.message || "");
+    const isLegacyXls =
+      rawMsg.includes("central directory") ||
+      rawMsg.includes("zip") ||
+      rawMsg.includes("Corrupted");
     return NextResponse.json(
-      { success: false, error: err?.message || "Không thể đọc nội dung file. Vui lòng kiểm tra định dạng file." },
+      {
+        success: false,
+        error: isLegacyXls
+          ? "Định dạng file Excel cũ (.xls) không tương thích trực tiếp. Vui lòng mở bằng Excel và lưu lại dưới dạng .xlsx hoặc .csv (UTF-8) rồi tải lên lại."
+          : rawMsg || "Không thể đọc nội dung file. Vui lòng kiểm tra định dạng file.",
+      },
       { status: 500 }
     );
   }
