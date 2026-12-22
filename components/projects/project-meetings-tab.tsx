@@ -148,11 +148,11 @@ function buildOfficialMomHtml(meeting: ProjectMeeting, project: Project, origin:
             (item, idx) => `
           <tr>
             <td class="cell">${idx + 1}</td>
-            <td class="cell">${escapeHtml(item.task)}</td>
+            <td class="cell" style="white-space:pre-wrap;word-break:break-word;">${escapeHtml(item.task)}</td>
             <td class="cell">${escapeHtml(item.owner)}</td>
             <td class="cell">${escapeHtml(item.collaborator || "")}</td>
             <td class="cell">${escapeHtml(item.dueDate || "")}</td>
-            <td class="cell">${escapeHtml(item.notes || "")}</td>
+            <td class="cell" style="white-space:pre-wrap;word-break:break-word;">${escapeHtml(item.notes || "")}</td>
           </tr>`
           )
           .join("")
@@ -304,6 +304,43 @@ function buildOfficialMomHtml(meeting: ProjectMeeting, project: Project, origin:
   </script>
 </body>
 </html>`;
+}
+
+function AutoResizeTextarea({
+  value,
+  onChange,
+  placeholder,
+  className,
+}: {
+  value: string;
+  onChange: (val: string) => void;
+  placeholder?: string;
+  className?: string;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(32, el.scrollHeight)}px`;
+  }, [value]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      onChange={(e) => {
+        onChange(e.target.value);
+        const el = e.target;
+        el.style.height = "auto";
+        el.style.height = `${Math.max(32, el.scrollHeight)}px`;
+      }}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
 }
 
 export default function ProjectMeetingsTab({
@@ -1414,11 +1451,11 @@ export default function ProjectMeetingsTab({
                   <thead className="sticky top-0 z-10">
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-700 text-sm font-medium">
                       <th className="py-2 px-2.5 text-left w-10">#</th>
-                      <th className="py-2 px-2.5 text-left w-[32%]">Công việc</th>
-                      <th className="py-2 px-2.5 text-left w-[14%]">Phụ trách</th>
-                      <th className="py-2 px-2.5 text-left w-[14%]">Phối hợp</th>
-                      <th className="py-2 px-2.5 text-left w-[10%]">Hạn</th>
-                      <th className="py-2 px-2.5 text-left w-[138px]">Trạng thái</th>
+                      <th className="py-2 px-2.5 text-left w-[34%]">Công việc</th>
+                      <th className="py-2 px-2.5 text-left w-[13%]">Phụ trách</th>
+                      <th className="py-2 px-2.5 text-left w-[11%]">Phối hợp</th>
+                      <th className="py-2 px-2.5 text-left w-[78px]">Hạn</th>
+                      <th className="py-2 px-2.5 text-left w-[130px]">Trạng thái</th>
                       <th className="py-2 px-2.5 text-left">Ghi chú</th>
                       <th className="py-2 px-2 w-8"></th>
                     </tr>
@@ -1439,19 +1476,18 @@ export default function ProjectMeetingsTab({
                           key={item.id || idx}
                           className="group hover:bg-slate-50/70 transition"
                         >
-                          <td className="py-1 px-2.5 text-slate-500 font-mono text-xs">{idx + 1}</td>
-                          <td className="py-1 px-1">
-                            <input
-                              type="text"
+                          <td className="py-2 px-2.5 text-slate-500 font-mono text-xs align-top">{idx + 1}</td>
+                          <td className="py-1 px-1 align-top">
+                            <AutoResizeTextarea
                               value={item.task}
-                              onChange={(e) =>
-                                handleUpdateActionItem(idx, "task", e.target.value)
+                              onChange={(val) =>
+                                handleUpdateActionItem(idx, "task", val)
                               }
-                              placeholder="Nhập tên công việc..."
-                              className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
+                              placeholder="Nhập tên công việc (Enter để xuống dòng)..."
+                              className="w-full min-h-[32px] py-1.5 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none resize-none overflow-hidden leading-snug whitespace-pre-wrap break-words block"
                             />
                           </td>
-                          <td className="py-1 px-1">
+                          <td className="py-1 px-1 align-top">
                             <input
                               type="text"
                               list="mom-staff-datalist"
@@ -1463,7 +1499,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1 px-1">
+                          <td className="py-1 px-1 align-top">
                             <input
                               type="text"
                               list="mom-staff-datalist"
@@ -1475,7 +1511,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1 px-1">
+                          <td className="py-1 px-1 align-top">
                             <input
                               type="text"
                               value={item.dueDate || ""}
@@ -1486,7 +1522,7 @@ export default function ProjectMeetingsTab({
                               className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-800 bg-transparent outline-none"
                             />
                           </td>
-                          <td className="py-1 px-1.5">
+                          <td className="py-1.5 px-1.5 align-top">
                             <select
                               value={item.status}
                               onChange={(e) =>
@@ -1507,18 +1543,17 @@ export default function ProjectMeetingsTab({
                               ))}
                             </select>
                           </td>
-                          <td className="py-1 px-1">
-                            <input
-                              type="text"
+                          <td className="py-1 px-1 align-top">
+                            <AutoResizeTextarea
                               value={item.notes || ""}
-                              onChange={(e) =>
-                                handleUpdateActionItem(idx, "notes", e.target.value)
+                              onChange={(val) =>
+                                handleUpdateActionItem(idx, "notes", val)
                               }
-                              placeholder="Ghi chú..."
-                              className="w-full h-8 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-700 bg-transparent outline-none"
+                              placeholder="Ghi chú (Enter để xuống dòng)..."
+                              className="w-full min-h-[32px] py-1.5 px-2 border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white rounded-lg text-sm font-normal text-slate-700 bg-transparent outline-none resize-none overflow-hidden leading-snug whitespace-pre-wrap break-words block"
                             />
                           </td>
-                          <td className="py-1 px-1.5 text-right">
+                          <td className="py-1.5 px-1.5 text-right align-top">
                             <button
                               type="button"
                               onClick={() => handleRemoveActionItem(idx)}
@@ -1848,22 +1883,22 @@ export default function ProjectMeetingsTab({
                     ) : (
                       draft.actionItems.map((it, idx) => (
                         <tr key={it.id || idx}>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", verticalAlign: "top" }}>
                             {idx + 1}
                           </td>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", whiteSpace: "pre-wrap", wordBreak: "break-word", verticalAlign: "top" }}>
                             {it.task}
                           </td>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", verticalAlign: "top" }}>
                             {it.owner}
                           </td>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", verticalAlign: "top" }}>
                             {it.collaborator || ""}
                           </td>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", verticalAlign: "top" }}>
                             {it.dueDate || ""}
                           </td>
-                          <td style={{ border: "1px solid #888", padding: "4px 6px" }}>
+                          <td style={{ border: "1px solid #888", padding: "4px 6px", whiteSpace: "pre-wrap", wordBreak: "break-word", verticalAlign: "top" }}>
                             {it.notes || ""}
                           </td>
                         </tr>
