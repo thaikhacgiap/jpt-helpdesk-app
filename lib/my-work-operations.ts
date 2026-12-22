@@ -40,6 +40,7 @@ export interface MyWorkTicketItem {
   ticketId: string;
   title: string;
   customerName: string;
+  customerCode?: string;
   priority: string;
   sla: string;
   slaDeadline?: string;
@@ -85,6 +86,7 @@ export interface MyWorkMaintenanceTaskItem {
   planCode: string;
   planTitle: string;
   customerName: string;
+  customerCode?: string;
   cycleNum: string;
   totalCycles: number;
   taskListName?: string;
@@ -116,6 +118,7 @@ export interface MyWorkProjectTaskItem {
   projectCode: string;
   projectName: string;
   projectCustomer: string;
+  projectCustomerCode?: string;
   projectManager: string;
   projectStatus: string;
   planId: string; // "main" or subPlan.id
@@ -502,10 +505,43 @@ export function computeMyWorkAlerts(bundle: MyWorkBundle): MyWorkAlertSummary {
   };
 }
 
+interface CustomerCodeRow {
+  id: string;
+  code?: string | null;
+  name?: string | null;
+  ten_tieng_anh?: string | null;
+}
+
 interface RawWorkSources {
   ticketRows: any[];
   latestUpdateMap: Map<string, number>;
   projects: Project[];
+  customerRows: CustomerCodeRow[];
+}
+
+function buildCustomerCodeResolver(customerRows: CustomerCodeRow[]) {
+  const byId = new Map<string, string>();
+  const byNameNorm = new Map<string, string>();
+  (customerRows || []).forEach((c) => {
+    const code = (c.code || "").trim();
+    if (!code) return;
+    if (c.id) byId.set(c.id, code);
+    const n1 = normalizeToken(c.name);
+    if (n1) byNameNorm.set(n1, code);
+    const n2 = normalizeToken(c.ten_tieng_anh);
+    if (n2) byNameNorm.set(n2, code);
+    const n3 = normalizeToken(code);
+    if (n3) byNameNorm.set(n3, code);
+  });
+
+  return (opts: { id?: string | null; name?: string | null; directCode?: string | null }): string => {
+    const direct = (opts.directCode || "").trim();
+    if (direct) return direct;
+    if (opts.id && byId.has(opts.id)) return byId.get(opts.id)!;
+    const norm = normalizeToken(opts.name);
+    if (norm && byNameNorm.has(norm)) return byNameNorm.get(norm)!;
+    return "";
+  };
 }
 
 async function fetchWorkRawSources(forceRefresh = false): Promise<RawWorkSources> {
@@ -515,7 +551,7 @@ async function fetchWorkRawSources(forceRefresh = false): Promise<RawWorkSources
       const fetchAllTicketsSafe = async () => {
         const { data, error } = await supabase
           .from("tickets")
-          .select("*, customer:customers(id, name)")
+          .select("*, customer:customers(id, code, name)")
           .order("created_at", { ascending: false });
 
         if (!error && data) return data;
@@ -572,13 +608,26 @@ async function fetchWorkRawSources(forceRefresh = false): Promise<RawWorkSources
         return fetchProjects(true);
       };
 
-      const [ticketRows, latestUpdateMap, projects] = await Promise.all([
+      const fetchCustomerCodes = async (): Promise<CustomerCodeRow[]> => {
+        try {
+          const { data, error } = await supabase
+            .from("customers")
+            .select("id, code, name, ten_tieng_anh");
+          if (!error && Array.isArray(data)) return data as CustomerCodeRow[];
+        } catch {
+          // Ignore lookup failures
+        }
+        return [];
+      };
+
+      const [ticketRows, latestUpdateMap, projects, customerRows] = await Promise.all([
         fetchAllTicketsSafe(),
         fetchLatestTicketUpdates(),
         fetchAllProjectsDirect(),
+        fetchCustomerCodes(),
       ]);
 
-      return { ticketRows, latestUpdateMap, projects };
+      return { ticketRows, latestUpdateMap, projects, customerRows };
     },
     120,
     forceRefresh
@@ -614,7 +663,8 @@ async function fetchMyWorkBundleUncached(
 ): Promise<MyWorkBundle> {
   const tokens = buildIdentityTokens(targetUser, nhanSuList);
   const nowMs = Date.now();
-  const { ticketRows, latestUpdateMap, projects } = await fetchWorkRawSources(forceRefresh);
+  const { ticketRows, latestUpdateMap, projects, customerRows } = await fetchWorkRawSources(forceRefresh);
+  const resolveCustomerCode = buildCustomerCodeResolver(customerRows);
 
   const tickets: MyWorkTicketItem[] = [];
   const maintenanceTasks: MyWorkMaintenanceTaskItem[] = [];
@@ -623,6 +673,11 @@ async function fetchMyWorkBundleUncached(
     const tCode = String(row.ticket_id || "").trim();
     const upperCode = tCode.toUpperCase();
     const customerName = row.customer?.name || row.customer_name || "—";
+    const customerCode = resolveCustomerCode({
+      id: row.customer_id || row.customer?.id,
+      name: customerName,
+      directCode: row.customer?.code,
+    });
 
     const isMaintenance =
       String(row.tt_type || "").toLowerCase() === "maintenance" || upperCode.startsWith("BTR-");
@@ -757,6 +812,7 @@ async function fetchMyWorkBundleUncached(
               planCode: tCode || "BTR",
               planTitle: row.title || "Kế hoạch bảo trì",
               customerName,
+              customerCode: customerCode || undefined,
               cycleNum: cKey,
               totalCycles,
               taskListName: tl.name,
@@ -810,6 +866,7 @@ async function fetchMyWorkBundleUncached(
           planCode: tCode || "BTR",
           planTitle: row.title || "Kế hoạch bảo trì",
           customerName,
+          customerCode: customerCode || undefined,
           cycleNum: activeCycleKey,
           totalCycles,
           isPlanLevel: true,
@@ -939,6 +996,7 @@ async function fetchMyWorkBundleUncached(
       ticketId: tCode || row.id,
       title: row.title || "(Chưa có tiêu đề)",
       customerName,
+      customerCode: customerCode || undefined,
       priority: row.priority || "—",
       sla: slaStr,
       slaDeadline: computedDeadlineIso,
@@ -1023,6 +1081,7 @@ async function fetchMyWorkBundleUncached(
           projectCode: proj.code,
           projectName: proj.name,
           projectCustomer: proj.customer || "—",
+          projectCustomerCode: resolveCustomerCode({ id: proj.customerId, name: proj.customer }) || undefined,
           projectManager: proj.manager || "—",
           projectStatus: proj.status || "Đang triển khai",
           planId: pl.id,
@@ -1070,6 +1129,7 @@ async function fetchMyWorkBundleUncached(
         projectCode: proj.code,
         projectName: proj.name,
         projectCustomer: proj.customer || "—",
+        projectCustomerCode: resolveCustomerCode({ id: proj.customerId, name: proj.customer }) || undefined,
         projectManager: proj.manager || "—",
         projectStatus: proj.status || "Đang triển khai",
         planId: "main",
@@ -1314,7 +1374,8 @@ export async function fetchTeamWorkBundle(
   nhanSuList: NhanSu[] = [],
   forceRefresh = false
 ): Promise<TeamWorkBundle> {
-  const { ticketRows, latestUpdateMap, projects } = await fetchWorkRawSources(forceRefresh);
+  const { ticketRows, latestUpdateMap, projects, customerRows } = await fetchWorkRawSources(forceRefresh);
+  const resolveCustomerCode = buildCustomerCodeResolver(customerRows);
   const nowMs = Date.now();
 
   // Build token -> staff member lookup for fast O(1) team/member resolution
@@ -1391,6 +1452,11 @@ export async function fetchTeamWorkBundle(
     const tCode = String(row.ticket_id || "").trim();
     const upperCode = tCode.toUpperCase();
     const customerName = row.customer?.name || row.customer_name || "—";
+    const customerCode = resolveCustomerCode({
+      id: row.customer_id || row.customer?.id,
+      name: customerName,
+      directCode: row.customer?.code,
+    });
 
     const isMaintenance =
       String(row.tt_type || "").toLowerCase() === "maintenance" || upperCode.startsWith("BTR-");
@@ -1527,6 +1593,7 @@ export async function fetchTeamWorkBundle(
               planCode: tCode || "BTR",
               planTitle: row.title || "Kế hoạch bảo trì",
               customerName,
+              customerCode: customerCode || undefined,
               cycleNum: cKey,
               totalCycles,
               taskListName: tl.name,
@@ -1581,6 +1648,7 @@ export async function fetchTeamWorkBundle(
           planCode: tCode || "BTR",
           planTitle: row.title || "Kế hoạch bảo trì",
           customerName,
+          customerCode: customerCode || undefined,
           cycleNum: activeCycleKey,
           totalCycles,
           isPlanLevel: true,
@@ -1701,6 +1769,7 @@ export async function fetchTeamWorkBundle(
       ticketId: tCode || row.id,
       title: row.title || "(Chưa có tiêu đề)",
       customerName,
+      customerCode: customerCode || undefined,
       priority: row.priority || "—",
       sla: slaStr,
       slaDeadline: computedDeadlineIso,
@@ -1783,6 +1852,7 @@ export async function fetchTeamWorkBundle(
           projectCode: proj.code,
           projectName: proj.name,
           projectCustomer: proj.customer || "—",
+          projectCustomerCode: resolveCustomerCode({ id: proj.customerId, name: proj.customer }) || undefined,
           projectManager: proj.manager || "—",
           projectStatus: proj.status || "Đang triển khai",
           planId: pl.id,
@@ -1831,6 +1901,7 @@ export async function fetchTeamWorkBundle(
         projectCode: proj.code,
         projectName: proj.name,
         projectCustomer: proj.customer || "—",
+        projectCustomerCode: resolveCustomerCode({ id: proj.customerId, name: proj.customer }) || undefined,
         projectManager: proj.manager || "—",
         projectStatus: proj.status || "Đang triển khai",
         planId: "main",

@@ -344,6 +344,7 @@ export default function TeamWorkPage() {
         t.ticketId.toLowerCase().includes(q) ||
         t.title.toLowerCase().includes(q) ||
         t.customerName.toLowerCase().includes(q) ||
+        (t.customerCode || "").toLowerCase().includes(q) ||
         t.assigneeDisplay.toLowerCase().includes(q) ||
         t.teamNames.some((tn) => tn.toLowerCase().includes(q)) ||
         t.status.toLowerCase().includes(q)
@@ -360,6 +361,7 @@ export default function TeamWorkPage() {
         m.planCode.toLowerCase().includes(q) ||
         m.planTitle.toLowerCase().includes(q) ||
         m.customerName.toLowerCase().includes(q) ||
+        (m.customerCode || "").toLowerCase().includes(q) ||
         m.title.toLowerCase().includes(q) ||
         m.assigneeDisplay.toLowerCase().includes(q) ||
         m.teamNames.some((tn) => tn.toLowerCase().includes(q)) ||
@@ -455,6 +457,7 @@ export default function TeamWorkPage() {
           planCode: sample.planCode,
           planTitle: sample.planTitle,
           customerName: sample.customerName,
+          customerCode: sample.customerCode,
           cycleNum: sample.cycleNum,
           totalCycles: sample.totalCycles,
           taskListName: sample.taskListName,
@@ -529,6 +532,7 @@ export default function TeamWorkPage() {
         p.projectCode.toLowerCase().includes(q) ||
         p.projectName.toLowerCase().includes(q) ||
         p.projectCustomer.toLowerCase().includes(q) ||
+        (p.projectCustomerCode || "").toLowerCase().includes(q) ||
         p.title.toLowerCase().includes(q) ||
         p.assigneeDisplay.toLowerCase().includes(q) ||
         p.teamNames.some((tn) => tn.toLowerCase().includes(q)) ||
@@ -545,6 +549,7 @@ export default function TeamWorkPage() {
         projectCode: string;
         projectName: string;
         projectCustomer: string;
+        projectCustomerCode?: string;
         projectStatus: string;
         href: string;
         tasks: TeamWorkProjectTaskItem[];
@@ -560,6 +565,7 @@ export default function TeamWorkPage() {
           projectCode: pt.projectCode,
           projectName: pt.projectName,
           projectCustomer: pt.projectCustomer,
+          projectCustomerCode: pt.projectCustomerCode,
           projectStatus: pt.projectStatus,
           href: pt.href,
           tasks: [pt],
@@ -1100,12 +1106,12 @@ export default function TeamWorkPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[980px]">
+                    <table className="w-full text-left border-collapse min-w-[940px]">
                       <thead>
                         <tr className="bg-[#eff6ff]/80 text-slate-600 text-[11px] font-semibold border-b border-blue-200/70">
                           <th className="py-1.5 px-2.5 w-32 border-r border-blue-200/60">Mã Ticket</th>
-                          <th className="py-1.5 px-2.5 border-r border-blue-200/60">Tiêu đề</th>
-                          <th className="py-1.5 px-2.5 w-56 border-r border-blue-200/60">Khách hàng</th>
+                          <th className="py-1.5 px-2.5 w-28 border-r border-blue-200/60">Khách hàng</th>
+                          <th className="py-1.5 px-2.5 border-r border-blue-200/60">Công việc</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-blue-200/60">Người thực hiện</th>
                           <th className="py-1.5 px-2.5 w-28 border-r border-blue-200/60">Mức / SLA</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-blue-200/60">Duration / Cập nhật</th>
@@ -1124,12 +1130,27 @@ export default function TeamWorkPage() {
                                 : "bg-white hover:bg-blue-50/35"
                             }`}
                           >
-                            <td className="py-1.5 px-2.5 font-semibold text-[#1f4fd1] whitespace-nowrap border-r border-slate-200/80 align-middle">
+                            <td className="py-1 px-2.5 font-semibold text-[#1f4fd1] whitespace-nowrap border-r border-slate-200/80 align-middle">
                               {tk.ticketId}
                             </td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-200/80 align-middle">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-medium text-slate-800 leading-snug">
+                            <td
+                              className="py-1 px-2.5 text-[11px] border-r border-slate-200/80 align-middle max-w-[120px] truncate whitespace-nowrap"
+                              title={tk.customerName}
+                            >
+                              {tk.customerCode ? (
+                                <span className="inline-block px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200/80 text-slate-700 font-semibold text-[11px]">
+                                  {tk.customerCode}
+                                </span>
+                              ) : (
+                                <span className="text-slate-600">{tk.customerName}</span>
+                              )}
+                            </td>
+                            <td
+                              className="py-1 px-2.5 border-r border-slate-200/80 align-middle max-w-[420px]"
+                              title={tk.title}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-medium text-slate-800 truncate">
                                   {tk.title}
                                 </span>
                                 {tk.isOverdue && (
@@ -1144,50 +1165,36 @@ export default function TeamWorkPage() {
                                 )}
                               </div>
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11.5px] text-slate-600 border-r border-slate-200/80 whitespace-normal break-words leading-snug align-middle">
-                              {tk.customerName}
+                            <td
+                              className="py-1 px-2.5 text-[11.5px] border-r border-slate-200/80 align-middle max-w-[150px] truncate whitespace-nowrap"
+                              title={
+                                isViewingAllTeams && tk.teamNames.length > 0
+                                  ? `${tk.assigneeDisplay} (${tk.teamNames.join(", ")})`
+                                  : tk.assigneeDisplay
+                              }
+                            >
+                              <span className="font-medium text-slate-800">{tk.assigneeDisplay}</span>
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11.5px] border-r border-slate-200/80 align-middle">
-                              <div className="font-medium text-slate-800 leading-snug">
-                                {tk.assigneeDisplay}
-                              </div>
-                              {isViewingAllTeams && (
-                                <div className="flex flex-wrap gap-1 mt-0.5">
-                                  {tk.teamNames.map((tn) => (
-                                    <span
-                                      key={tn}
-                                      className="px-1 rounded bg-slate-100 text-slate-500 text-[10px]"
-                                    >
-                                      {tn}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2.5 text-[11px] text-slate-600 whitespace-nowrap border-r border-slate-200/80 align-middle">
+                            <td className="py-1 px-2.5 text-[11px] text-slate-600 whitespace-nowrap border-r border-slate-200/80 align-middle">
                               {tk.priority}
                               {tk.sla && tk.sla !== "—" ? ` · ${tk.sla}` : ""}
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11px] border-r border-slate-200/80 align-middle whitespace-nowrap">
-                              <div className="font-semibold text-slate-700 inline-flex items-center gap-1 tabular-nums leading-tight">
+                            <td className="py-1 px-2.5 text-[11px] border-r border-slate-200/80 align-middle whitespace-nowrap">
+                              <span className="font-semibold text-slate-700 inline-flex items-center gap-1 tabular-nums">
                                 <Clock size={11} className="text-blue-500 shrink-0" />
                                 <span>{tk.durationLabel}</span>
-                              </div>
-                              <div
-                                className={`text-[10.5px] leading-tight ${
+                              </span>
+                              <span
+                                className={`ml-1.5 text-[10.5px] ${
                                   tk.isStale48h ? "text-red-600 font-semibold" : "text-slate-400"
                                 }`}
                               >
-                                {tk.isStale48h
-                                  ? `${tk.hoursSinceUpdate}h chưa cập nhật`
-                                  : tk.hoursSinceUpdate === 0
-                                  ? "Vừa cập nhật"
-                                  : `${tk.hoursSinceUpdate}h trước`}
-                              </div>
+                                ({tk.hoursSinceUpdate}h)
+                              </span>
                             </td>
-                            <td className="py-1.5 px-2.5 whitespace-nowrap border-r border-slate-200/80 text-center align-middle">
+                            <td className="py-1 px-2.5 whitespace-nowrap border-r border-slate-200/80 text-center align-middle">
                               <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${getStatusPillClass(
+                                className={`inline-block px-2 py-0.2 rounded-full text-[10.5px] font-semibold ${getStatusPillClass(
                                   tk.isCompleted,
                                   tk.isOverdue,
                                   tk.isCompleted ? 100 : 50
@@ -1197,7 +1204,7 @@ export default function TeamWorkPage() {
                               </span>
                             </td>
                             <td
-                              className="py-1.5 px-2 text-center whitespace-nowrap align-middle"
+                              className="py-1 px-2 text-center whitespace-nowrap align-middle"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center gap-1">
@@ -1207,14 +1214,14 @@ export default function TeamWorkPage() {
                                   className="p-1 rounded border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-700 cursor-pointer"
                                   title="Cập nhật nhanh"
                                 >
-                                  <Pencil size={12} />
+                                  <Pencil size={11} />
                                 </button>
                                 <Link
                                   href={tk.href}
                                   className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[#1f4fd1]"
                                   title="Mở chi tiết Ticket"
                                 >
-                                  <ExternalLink size={12} />
+                                  <ExternalLink size={11} />
                                 </Link>
                               </div>
                             </td>
@@ -1255,12 +1262,12 @@ export default function TeamWorkPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[960px]">
+                    <table className="w-full text-left border-collapse min-w-[920px]">
                       <thead>
                         <tr className="bg-[#f0fdfa]/90 text-slate-600 text-[11px] font-semibold border-b border-teal-200/70">
                           <th className="py-1.5 px-2.5 w-40 border-r border-teal-200/60">Kế hoạch / Lần</th>
-                          <th className="py-1.5 px-2.5 border-r border-teal-200/60">Công việc (Main task → Subtask)</th>
-                          <th className="py-1.5 px-2.5 w-52 border-r border-teal-200/60">Khách hàng</th>
+                          <th className="py-1.5 px-2.5 w-28 border-r border-teal-200/60">Khách hàng</th>
+                          <th className="py-1.5 px-2.5 border-r border-teal-200/60">Công việc</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-teal-200/60">Người thực hiện</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-teal-200/60">Thời gian</th>
                           <th className="py-1.5 px-2.5 w-24 border-r border-teal-200/60">Tiến độ</th>
@@ -1303,7 +1310,25 @@ export default function TeamWorkPage() {
                               </div>
                             </td>
                             <td
-                              className="py-1 px-2.5 border-r border-slate-200/80 align-middle max-w-[360px]"
+                              className="py-1 px-2.5 text-[11px] border-r border-slate-200/80 align-middle max-w-[120px] truncate whitespace-nowrap"
+                              title={mt.customerName}
+                            >
+                              {mt.customerCode ? (
+                                <span
+                                  className={`inline-block px-1.5 py-0.2 rounded border font-semibold text-[11px] ${
+                                    isSubtask
+                                      ? "bg-slate-50 border-slate-200/80 text-slate-600"
+                                      : "bg-white border-teal-200/80 text-teal-800"
+                                  }`}
+                                >
+                                  {mt.customerCode}
+                                </span>
+                              ) : (
+                                <span className="text-slate-600">{mt.customerName}</span>
+                              )}
+                            </td>
+                            <td
+                              className="py-1 px-2.5 border-r border-slate-200/80 align-middle max-w-[420px]"
                               title={mt.notes ? `${mt.title}\nGhi chú: ${mt.notes}` : mt.title}
                             >
                               {isSubtask ? (
@@ -1317,12 +1342,6 @@ export default function TeamWorkPage() {
                                   <span className="font-semibold text-slate-800 truncate">{mt.title}</span>
                                 </div>
                               )}
-                            </td>
-                            <td
-                              className="py-1 px-2.5 text-[11.5px] text-slate-600 border-r border-slate-200/80 align-middle max-w-[210px] truncate whitespace-nowrap"
-                              title={mt.customerName}
-                            >
-                              {mt.customerName}
                             </td>
                             <td
                               className="py-1 px-2.5 text-[11.5px] border-r border-slate-200/80 align-middle max-w-[150px] truncate whitespace-nowrap"
@@ -1457,7 +1476,7 @@ export default function TeamWorkPage() {
                       <thead>
                         <tr className="bg-[#eef2ff]/90 text-slate-600 text-[11px] font-semibold border-b border-indigo-200/70">
                           <th className="py-1.5 px-2.5 w-24 border-r border-indigo-200/60">STT / Plan</th>
-                          <th className="py-1.5 px-2.5 border-r border-indigo-200/60">Công việc (Task dự án)</th>
+                          <th className="py-1.5 px-2.5 border-r border-indigo-200/60">Công việc</th>
                           <th className="py-1.5 px-2.5 w-40 border-r border-indigo-200/60">Người thực hiện</th>
                           <th className="py-1.5 px-2.5 w-44 border-r border-indigo-200/60">Thời gian (KH / TT)</th>
                           <th className="py-1.5 px-2.5 w-24 border-r border-indigo-200/60">Tiến độ</th>
@@ -1469,21 +1488,24 @@ export default function TeamWorkPage() {
                         {groupedProjects.map((grp) => (
                           <React.Fragment key={grp.projectId}>
                             <tr className="bg-slate-50/90 border-b border-slate-200/80">
-                              <td colSpan={7} className="px-2.5 py-1.5">
+                              <td colSpan={7} className="px-2.5 py-1">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                     <span className="px-1.5 py-0.2 rounded bg-white border border-indigo-200 text-indigo-700 text-[11px] font-bold shrink-0">
                                       {grp.projectCode}
                                     </span>
+                                    <span
+                                      className="px-1.5 py-0.2 rounded bg-teal-50 border border-teal-200/80 text-teal-800 text-[11px] font-semibold shrink-0"
+                                      title={grp.projectCustomer}
+                                    >
+                                      {grp.projectCustomerCode || grp.projectCustomer}
+                                    </span>
                                     <Link
                                       href={grp.href}
-                                      className="font-bold text-xs text-slate-800 hover:text-[#4338ca] hover:underline"
+                                      className="font-bold text-xs text-slate-800 hover:text-[#4338ca] hover:underline truncate"
                                     >
                                       {grp.projectName}
                                     </Link>
-                                    <span className="text-[11px] text-slate-500 whitespace-normal break-words">
-                                      · {grp.projectCustomer}
-                                    </span>
                                   </div>
                                   <Link
                                     href={grp.href}
