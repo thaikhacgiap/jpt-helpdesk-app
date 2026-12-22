@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { X, User, Loader2 } from "lucide-react";
-import { createNhanSu, updateNhanSu, generateNextMaNhanSu, NhanSu } from "@/lib/nhan-su-operations";
+import { createNhanSu, updateNhanSu, generateNextMaNhanSu, BO_PHAN_OPTIONS, NhanSu } from "@/lib/nhan-su-operations";
 
 interface NhanSuModalProps {
   isOpen: boolean;
@@ -23,17 +23,6 @@ const emptyForm = {
   so_dien_thoai: "",
   dia_chi: "",
 };
-
-const BO_PHAN_OPTIONS = [
-  "Kỹ thuật",
-  "Nhân Sự",
-  "Kế toán",
-  "Kinh doanh",
-  "Hành chính",
-  "IT",
-  "Ban giám đốc",
-  "Khác",
-];
 
 const CHUC_VU_OPTIONS = [
   "Nhân viên",
@@ -195,12 +184,16 @@ export default function NhanSuModal({ isOpen, onClose, onSuccess, editData }: Nh
                 name="bo_phan"
                 value={formData.bo_phan}
                 onChange={handleChange}
-                className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent text-sm transition bg-white appearance-none"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent text-sm transition bg-white"
               >
                 <option value="">-- Chọn bộ phận --</option>
                 {BO_PHAN_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>{opt}</option>
                 ))}
+                {formData.bo_phan &&
+                  !(BO_PHAN_OPTIONS as readonly string[]).includes(formData.bo_phan) && (
+                    <option value={formData.bo_phan}>{formData.bo_phan}</option>
+                  )}
               </select>
             </div>
           </div>

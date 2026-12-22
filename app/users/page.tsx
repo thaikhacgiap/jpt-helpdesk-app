@@ -21,7 +21,12 @@ import {
   UserSession 
 } from "@/lib/auth-operations";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
-import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
+import {
+  fetchNhanSu,
+  NhanSu,
+  BO_PHAN_OPTIONS,
+  syncAllSystemUsersFromNhanSu,
+} from "@/lib/nhan-su-operations";
 import { fetchContacts, Contact } from "@/lib/contact-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
@@ -49,7 +54,8 @@ import {
   Settings,
   Server,
   ShieldCheck,
-  Activity
+  Activity,
+  RefreshCw
 } from "lucide-react";
 
 const SYSTEM_NAV_TABS = [
@@ -59,15 +65,14 @@ const SYSTEM_NAV_TABS = [
 ];
 
 const DEPARTMENTS = [
-  "Ban Giám Đốc",
-  "Phòng Quản lý dự án",
-  "Phòng Kỹ thuật & Support",
+  ...BO_PHAN_OPTIONS,
   "Khách hàng doanh nghiệp"
 ];
 
 const PERMISSION_LABELS: Record<string, string> = {
   "/dashboard": "Bảng điều khiển",
   "/my-work": "Công việc của tôi",
+  "/team-work": "Công việc của team",
   "/requests": "Yêu cầu dịch vụ",
   "/tickets": "Vé hỗ trợ (Tickets)",
   "/maintenance": "Bảo trì định kỳ",
@@ -132,11 +137,13 @@ function UsersPageContent() {
     email: "",
     phone: "",
     groupId: "",
-    department: "Phòng Kỹ thuật & Support",
+    department: "",
     password: "",
     customerId: ""
   });
   const [createError, setCreateError] = useState("");
+  const [syncingUsers, setSyncingUsers] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // Change Role/Permission Modal
   const [roleTargetUser, setRoleTargetUser] = useState<SystemUser | null>(null);
@@ -154,16 +161,40 @@ function UsersPageContent() {
   const [resetError, setResetError] = useState("");
 
   // Load Data
-  const loadUsersList = async () => {
+  const loadUsersList = async (forceRefresh = false) => {
     try {
       const [fetchedUsers, fetchedGroups] = await Promise.all([
-        fetchUsers(),
-        fetchGroups()
+        fetchUsers(forceRefresh),
+        fetchGroups(forceRefresh)
       ]);
       setUsers(fetchedUsers);
       setGroups(fetchedGroups);
     } catch (err) {
       console.error("Error loading users and groups:", err);
+    }
+  };
+
+  const handleSyncUsersFromNhanSu = async () => {
+    setSyncingUsers(true);
+    setSyncNotice(null);
+    try {
+      const res = await syncAllSystemUsersFromNhanSu();
+      await Promise.all([
+        loadUsersList(true),
+        fetchNhanSu(true).then((data) => setNhanSuList(data || [])),
+      ]);
+      if (res.success) {
+        setSyncNotice(
+          res.updated > 0
+            ? `Đã đồng bộ bộ phận & thông tin cho ${res.updated} tài khoản từ Danh sách Nhân sự.`
+            : "Tất cả tài khoản nội bộ đã đồng bộ mới nhất với Danh sách Nhân sự."
+        );
+      } else {
+        setSyncNotice("Lỗi đồng bộ: " + (res.error || "Không xác định"));
+      }
+      setTimeout(() => setSyncNotice(null), 5000);
+    } finally {
+      setSyncingUsers(false);
     }
   };
 
@@ -710,14 +741,42 @@ function UsersPageContent() {
           </div>
         </div>
 
-        <button
-          onClick={handleCreateOpen}
-          className="flex items-center justify-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition shadow-sm hover:shadow-md cursor-pointer shrink-0"
-        >
-          <Plus size={14} />
-          <span>Thêm Người Dùng</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleSyncUsersFromNhanSu}
+            disabled={syncingUsers}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-semibold text-xs transition shadow-2xs cursor-pointer disabled:opacity-60"
+            title="Đồng bộ Họ tên, Bộ phận và Số điện thoại cho toàn bộ User nội bộ từ bảng Nhân sự"
+          >
+            <RefreshCw size={13} className={syncingUsers ? "animate-spin" : ""} />
+            <span>{syncingUsers ? "Đang đồng bộ..." : "Đồng bộ từ Nhân sự"}</span>
+          </button>
+          <button
+            onClick={handleCreateOpen}
+            className="flex items-center justify-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition shadow-sm hover:shadow-md cursor-pointer shrink-0"
+          >
+            <Plus size={14} />
+            <span>Thêm Người Dùng</span>
+          </button>
+        </div>
       </div>
+
+      {syncNotice && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+            <span>{syncNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Users Table */}
       <div className="bg-white rounded-2xl border border-slate-200/60 shadow-xs overflow-hidden">
@@ -1075,9 +1134,9 @@ function UsersPageContent() {
                       }
 
                       let dept = createForm.department;
-                      if (selectedGroup?.role === "Admin") dept = "Ban Giám Đốc";
-                      if (selectedGroup?.role === "PM") dept = "Phòng Quản lý dự án";
-                      if (selectedGroup?.role === "Technical") dept = "Phòng Kỹ thuật & Support";
+                      if (selectedGroup?.role === "Admin") dept = "Giám đốc điều hành";
+                      if (selectedGroup?.role === "PM") dept = "DV và TK dự án";
+                      if (selectedGroup?.role === "Technical") dept = "Kỹ thuật";
                       if (selectedGroup?.role === "Customer" && !dept) dept = "Khách hàng doanh nghiệp";
                       
                       setCreateForm(f => ({ 
@@ -1262,9 +1321,9 @@ function UsersPageContent() {
                             setRoleDepartment((roleTargetNhanSu.bo_phan || "").trim());
                             return;
                           }
-                          if (g.role === "Admin" && !roleDepartment) setRoleDepartment("Ban Giám Đốc");
-                          if (g.role === "PM" && !roleDepartment) setRoleDepartment("Phòng Quản lý dự án");
-                          if (g.role === "Technical" && !roleDepartment) setRoleDepartment("Phòng Kỹ thuật & Support");
+                          if (g.role === "Admin" && !roleDepartment) setRoleDepartment("Giám đốc điều hành");
+                          if (g.role === "PM" && !roleDepartment) setRoleDepartment("DV và TK dự án");
+                          if (g.role === "Technical" && !roleDepartment) setRoleDepartment("Kỹ thuật");
                         }}
                         className={`p-3 rounded-xl border cursor-pointer transition flex items-start justify-between gap-3 ${
                           isSelected 
@@ -1348,29 +1407,46 @@ function UsersPageContent() {
               {/* Department field */}
               {(() => {
                 const selectedGroupObj = groups.find(g => g.id === selectedRoleGroupId);
-                const isDeptLockedByNhanSu = Boolean(roleTargetNhanSu && selectedGroupObj?.role !== "Customer");
+                const isCustomerRole = selectedGroupObj?.role === "Customer";
+                const isDeptLockedByNhanSu = Boolean(roleTargetNhanSu && !isCustomerRole);
                 return (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5">
                       Phòng ban / Đơn vị
                       {isDeptLockedByNhanSu && <Lock size={11} className="inline ml-1 text-slate-400" />}
                     </label>
-                    <input
-                      type="text"
-                      disabled={isDeptLockedByNhanSu}
-                      readOnly={isDeptLockedByNhanSu}
-                      value={isDeptLockedByNhanSu ? (roleTargetNhanSu?.bo_phan || "") : roleDepartment}
-                      onChange={e => {
-                        if (isDeptLockedByNhanSu) return;
-                        setRoleDepartment(e.target.value);
-                      }}
-                      placeholder="VD: Ban Giám Đốc, Phòng Kỹ thuật, Tên khách hàng..."
-                      className={`w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none ${
-                        isDeptLockedByNhanSu
-                          ? "bg-slate-50 text-slate-600 cursor-not-allowed"
-                          : "focus:ring-2 focus:ring-indigo-500"
-                      }`}
-                    />
+                    {isDeptLockedByNhanSu ? (
+                      <input
+                        type="text"
+                        disabled
+                        readOnly
+                        value={roleTargetNhanSu?.bo_phan || ""}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none bg-slate-50 text-slate-600 cursor-not-allowed"
+                      />
+                    ) : !isCustomerRole ? (
+                      <select
+                        value={roleDepartment}
+                        onChange={e => setRoleDepartment(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500 bg-white cursor-pointer"
+                      >
+                        <option value="">-- Chọn bộ phận --</option>
+                        {BO_PHAN_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                        {roleDepartment &&
+                          !(BO_PHAN_OPTIONS as readonly string[]).includes(roleDepartment) && (
+                            <option value={roleDepartment}>{roleDepartment}</option>
+                          )}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={roleDepartment}
+                        onChange={e => setRoleDepartment(e.target.value)}
+                        placeholder="Tên công ty / Khách hàng..."
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    )}
                     {isDeptLockedByNhanSu && (
                       <p className="text-[11px] text-slate-400 mt-1">
                         Phòng ban được đồng bộ cố định theo bảng Danh sách Nhân sự.

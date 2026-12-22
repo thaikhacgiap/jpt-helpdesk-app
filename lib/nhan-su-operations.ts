@@ -1,6 +1,26 @@
 import { supabase } from '@/lib/supabase'
 import { withCache, invalidateCache } from '@/lib/cache'
 
+export const BO_PHAN_OPTIONS = [
+  "Ban Iso",
+  "CSDL & Middleware",
+  "DV và TK dự án",
+  "Giải pháp bảo mật",
+  "Giám đốc điều hành",
+  "Giám đốc kỹ thuật",
+  "Hạ tầng & Cloud",
+  "Hành chính nhân sự",
+  "Hỗ trợ KD",
+  "Kỹ thuật",
+  "Marketing",
+  "Phát triển kinh doanh",
+  "Phát triển phần mềm",
+  "Tài chính kế toán",
+  "TTKD 01-HN",
+  "TTKD 02-HCM",
+  "TTKD 03-VN",
+] as const
+
 export interface NhanSu {
   id: string
   ma_nhan_su: string
@@ -171,9 +191,168 @@ export async function createNhanSu(formData: {
   }
 }
 
+// Sync a single staff record's info (name, department, phone) to matching internal system_users row
+async function syncSingleNhanSuToSystemUser(params: {
+  email?: string | null
+  previousEmail?: string | null
+  ten_nhan_su?: string | null
+  bo_phan?: string | null
+  so_dien_thoai?: string | null
+}) {
+  try {
+    const newEmail = (params.email || '').trim().toLowerCase()
+    const oldEmail = (params.previousEmail || '').trim().toLowerCase()
+    const lookupEmails = Array.from(new Set([oldEmail, newEmail].filter(Boolean)))
+    if (lookupEmails.length === 0) return
+
+    const { data: matchedUsers } = await supabase
+      .from('system_users')
+      .select('id, email, role, name, department, phone')
+      .neq('role', 'Customer')
+
+    if (!matchedUsers || matchedUsers.length === 0) return
+
+    const targets = matchedUsers.filter((u: any) =>
+      lookupEmails.includes((u.email || '').trim().toLowerCase())
+    )
+    if (targets.length === 0) return
+
+    for (const u of targets) {
+      const userUpdate: Record<string, any> = {}
+      if (params.ten_nhan_su !== undefined && params.ten_nhan_su !== null && params.ten_nhan_su.trim() !== '') {
+        userUpdate.name = params.ten_nhan_su.trim()
+      }
+      if (params.bo_phan !== undefined && params.bo_phan !== null) {
+        userUpdate.department = params.bo_phan.trim()
+      }
+      if (params.so_dien_thoai !== undefined && params.so_dien_thoai !== null) {
+        userUpdate.phone = params.so_dien_thoai.trim()
+      }
+      if (newEmail && oldEmail && newEmail !== oldEmail) {
+        userUpdate.email = newEmail
+      }
+
+      if (Object.keys(userUpdate).length > 0) {
+        await supabase.from('system_users').update(userUpdate).eq('id', u.id)
+      }
+    }
+
+    invalidateCache('auth_users')
+
+    // Update active browser session immediately if the current logged-in user was updated
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('jpt_auth_session')
+        if (raw) {
+          const session = JSON.parse(raw)
+          const sessEmail = (session?.email || '').trim().toLowerCase()
+          if (sessEmail && lookupEmails.includes(sessEmail)) {
+            if (params.ten_nhan_su?.trim()) session.name = params.ten_nhan_su.trim()
+            if (params.bo_phan !== undefined && params.bo_phan !== null) {
+              session.department = params.bo_phan.trim()
+            }
+            if (params.so_dien_thoai !== undefined && params.so_dien_thoai !== null) {
+              session.phone = params.so_dien_thoai.trim()
+            }
+            if (newEmail && oldEmail && newEmail !== oldEmail) {
+              session.email = newEmail
+            }
+            localStorage.setItem('jpt_auth_session', JSON.stringify(session))
+            window.dispatchEvent(new CustomEvent('jpt-auth-change'))
+          }
+        }
+      } catch {}
+    }
+  } catch (err) {
+    console.warn('Warning syncing nhan_su to system_users:', err)
+  }
+}
+
+// Sync ALL internal system_users (name, department, phone) from latest nhan_su table
+export async function syncAllSystemUsersFromNhanSu(): Promise<{
+  success: boolean
+  updated: number
+  error?: string
+}> {
+  try {
+    const [{ data: nsRows, error: nsErr }, { data: userRows, error: uErr }] = await Promise.all([
+      supabase.from('nhan_su').select('email, ten_nhan_su, bo_phan, so_dien_thoai'),
+      supabase.from('system_users').select('id, email, role, name, department, phone').neq('role', 'Customer'),
+    ])
+
+    if (nsErr) return { success: false, updated: 0, error: nsErr.message }
+    if (uErr) return { success: false, updated: 0, error: uErr.message }
+
+    const nsByEmail = new Map<string, any>()
+    ;(nsRows || []).forEach((ns: any) => {
+      const em = (ns.email || '').trim().toLowerCase()
+      if (em) nsByEmail.set(em, ns)
+    })
+
+    let updated = 0
+    for (const u of userRows || []) {
+      const em = (u.email || '').trim().toLowerCase()
+      const ns = nsByEmail.get(em)
+      if (!ns) continue
+
+      const nextName = (ns.ten_nhan_su || '').trim() || u.name
+      const nextDept = (ns.bo_phan || '').trim()
+      const nextPhone = (ns.so_dien_thoai || '').trim()
+
+      if (
+        nextName !== (u.name || '').trim() ||
+        nextDept !== (u.department || '').trim() ||
+        nextPhone !== (u.phone || '').trim()
+      ) {
+        const { error: updErr } = await supabase
+          .from('system_users')
+          .update({
+            name: nextName,
+            department: nextDept,
+            phone: nextPhone,
+          })
+          .eq('id', u.id)
+        if (!updErr) updated++
+      }
+    }
+
+    invalidateCache('auth_users')
+
+    // Also refresh current browser session if matched
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('jpt_auth_session')
+        if (raw) {
+          const session = JSON.parse(raw)
+          const sessEmail = (session?.email || '').trim().toLowerCase()
+          const ns = sessEmail ? nsByEmail.get(sessEmail) : null
+          if (ns && session.role !== 'Customer') {
+            session.name = (ns.ten_nhan_su || '').trim() || session.name
+            session.department = (ns.bo_phan || '').trim()
+            session.phone = (ns.so_dien_thoai || '').trim()
+            localStorage.setItem('jpt_auth_session', JSON.stringify(session))
+            window.dispatchEvent(new CustomEvent('jpt-auth-change'))
+          }
+        }
+      } catch {}
+    }
+
+    return { success: true, updated }
+  } catch (err: any) {
+    return { success: false, updated: 0, error: err?.message || 'Lỗi đồng bộ người dùng' }
+  }
+}
+
 // Update nhan su
 export async function updateNhanSu(id: string, updates: Partial<NhanSu>): Promise<{ success: boolean; error?: string }> {
   try {
+    // Capture previous email before update so system_users stays linked even if email changes
+    const { data: beforeRow } = await supabase
+      .from('nhan_su')
+      .select('email, ten_nhan_su, bo_phan, so_dien_thoai')
+      .eq('id', id)
+      .maybeSingle()
+
     const payload: any = {
       updated_at: new Date().toISOString()
     }
@@ -200,6 +379,15 @@ export async function updateNhanSu(id: string, updates: Partial<NhanSu>): Promis
       console.error('Error updating nhan_su:', error)
       return { success: false, error: error.message }
     }
+
+    // Automatically sync updated staff info (name, bo_phan, phone, email) to system_users
+    await syncSingleNhanSuToSystemUser({
+      previousEmail: beforeRow?.email,
+      email: updates.email !== undefined ? updates.email : beforeRow?.email,
+      ten_nhan_su: updates.ten_nhan_su !== undefined ? updates.ten_nhan_su : beforeRow?.ten_nhan_su,
+      bo_phan: updates.bo_phan !== undefined ? updates.bo_phan : beforeRow?.bo_phan,
+      so_dien_thoai: updates.so_dien_thoai !== undefined ? updates.so_dien_thoai : beforeRow?.so_dien_thoai,
+    })
 
     invalidateCache('nhan_su')
     return { success: true }
@@ -299,6 +487,13 @@ export async function upsertNhanSuFromImport(
         .eq('id', existingRow.id)
 
       if (error) return { success: false, error: error.message }
+      await syncSingleNhanSuToSystemUser({
+        previousEmail: existingRow.email,
+        email: payload.email || existingRow.email,
+        ten_nhan_su: payload.ten_nhan_su || existingRow.ten_nhan_su,
+        bo_phan: payload.bo_phan !== undefined ? payload.bo_phan : existingRow.bo_phan,
+        so_dien_thoai: payload.so_dien_thoai !== undefined ? payload.so_dien_thoai : existingRow.so_dien_thoai,
+      })
       invalidateCache('nhan_su')
       return { success: true, action: 'updated' }
     } else {
@@ -461,6 +656,7 @@ export async function replaceAllNhanSuFromImport(
   }
 
   invalidateCache('nhan_su')
+  await syncAllSystemUsersFromNhanSu()
   return {
     success: created > 0,
     created,
