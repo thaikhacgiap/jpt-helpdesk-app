@@ -1225,8 +1225,6 @@ export function fromDbProject(r: any): Project {
     ? r.chatMessages
     : rawTimelineArr.filter((item: any) => Boolean(item?.isChat));
 
-  const planDateRange = computePlanDateRange(planTasks);
-
   return {
     id: r.id,
     code: r.code || "",
@@ -1240,8 +1238,8 @@ export function fromDbProject(r: any): Project {
     opportunityName: r.opportunity_name || undefined,
     projectType: (r.project_type as ProjectType) || 'professional',
     manager: r.manager || "",
-    startDate: planDateRange.startDate || r.start_date || "",
-    endDate: planDateRange.endDate || r.end_date || "",
+    startDate: r.start_date || "",
+    endDate: r.end_date || "",
     budget: Number(r.budget) || 0,
     status: r.status || "Chuẩn bị",
     stage: r.stage || (r.plan && typeof r.plan === 'object' && !Array.isArray(r.plan) && r.plan.stage) || undefined,
@@ -1452,17 +1450,12 @@ function computePlanDateRange(plan?: ProjectTask[]): { startDate: string; endDat
   };
 }
 
-// Recalculate project progress and date range (min start / max end of leaf tasks) based on plan
+// Recalculate project progress based on plan (without overwriting project's own startDate / endDate)
 function recalculateProgress(project: Project): Project {
   if (!project.plan || project.plan.length === 0) {
     project.progress = 0;
     return project;
   }
-
-  // Sync project startDate (min) & endDate (max) from leaf tasks (smallest tasks in plan)
-  const planRange = computePlanDateRange(project.plan);
-  if (planRange.startDate) project.startDate = planRange.startDate;
-  if (planRange.endDate) project.endDate = planRange.endDate;
 
   // If phases exist, overall project progress is average of Phases
   const phases = project.plan.filter(t => t.level === 'phase');

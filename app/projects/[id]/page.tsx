@@ -3930,9 +3930,8 @@ export default function ProjectDetailPage() {
 
         {/* TAB 0: OVERVIEW */}
         {activeTab === "overview" && (() => {
-          const planBounds = getPlanDateBounds(project.plan);
-          const effStart = planBounds.startDate || project.startDate;
-          const effEnd = planBounds.endDate || project.endDate;
+          const effStart = project.startDate || "";
+          const effEnd = project.endDate || "";
           const normStart = normalizeDateInput(effStart);
           const normEnd = normalizeDateInput(effEnd);
 
