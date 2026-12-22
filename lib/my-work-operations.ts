@@ -126,6 +126,69 @@ export interface MyWorkBundle {
   managedProjects: Project[];
 }
 
+export interface TeamWorkMeta {
+  teamNames: string[];
+  matchedMembers: string[];
+  assigneeDisplay: string;
+}
+
+export type TeamWorkTicketItem = MyWorkTicketItem & TeamWorkMeta;
+export type TeamWorkMaintenanceTaskItem = MyWorkMaintenanceTaskItem & TeamWorkMeta;
+export type TeamWorkProjectTaskItem = MyWorkProjectTaskItem & TeamWorkMeta;
+
+export interface TeamWorkBundle {
+  tickets: TeamWorkTicketItem[];
+  maintenanceTasks: TeamWorkMaintenanceTaskItem[];
+  projectTasks: TeamWorkProjectTaskItem[];
+  teams: Array<{ name: string; memberCount: number }>;
+}
+
+export const UNASSIGNED_TEAM_LABEL = "Chưa phân team";
+
+export function isExecutiveUser(
+  user: Pick<UserSession, "role" | "roleLabel" | "department" | "email" | "name"> | null | undefined,
+  nhanSuList: NhanSu[] = []
+): boolean {
+  if (!user) return false;
+  if (user.role === "Admin") return true;
+  const roleLabelNorm = normalizeToken(user.roleLabel);
+  const deptNorm = normalizeToken(user.department);
+  if (roleLabelNorm.includes("ban giam doc") || deptNorm.includes("ban giam doc")) {
+    return true;
+  }
+  const emailLower = (user.email || "").toLowerCase().trim();
+  const ns = nhanSuList.find(
+    (n) =>
+      (emailLower && (n.email || "").toLowerCase().trim() === emailLower) ||
+      (user.name && normalizeToken(n.ten_nhan_su) === normalizeToken(user.name))
+  );
+  if (ns) {
+    const nsDept = normalizeToken(ns.bo_phan);
+    const nsTitle = normalizeToken(ns.chuc_vu);
+    if (nsDept.includes("ban giam doc") || nsTitle.includes("giam doc")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveUserTeam(
+  user: Pick<UserSession, "email" | "name" | "department"> | null | undefined,
+  nhanSuList: NhanSu[] = []
+): string {
+  if (!user) return "";
+  const emailLower = (user.email || "").toLowerCase().trim();
+  const ns = nhanSuList.find(
+    (n) =>
+      (emailLower && (n.email || "").toLowerCase().trim() === emailLower) ||
+      (user.name && normalizeToken(n.ten_nhan_su) === normalizeToken(user.name))
+  );
+  if (ns?.bo_phan && ns.bo_phan.trim()) {
+    return ns.bo_phan.trim();
+  }
+  return (user.department || "").trim();
+}
+
 function normalizeToken(raw?: string | null): string {
   return String(raw || "")
     .toLowerCase()
@@ -418,6 +481,89 @@ export function computeMyWorkAlerts(bundle: MyWorkBundle): MyWorkAlertSummary {
   };
 }
 
+interface RawWorkSources {
+  ticketRows: any[];
+  latestUpdateMap: Map<string, number>;
+  projects: Project[];
+}
+
+async function fetchWorkRawSources(forceRefresh = false): Promise<RawWorkSources> {
+  return withCache<RawWorkSources>(
+    "mywork:raw_sources",
+    async () => {
+      const fetchAllTicketsSafe = async () => {
+        const { data, error } = await supabase
+          .from("tickets")
+          .select("*, customer:customers(id, name)")
+          .order("created_at", { ascending: false });
+
+        if (!error && data) return data;
+
+        console.warn("[MyWork] Fallback fetching tickets without customer join:", error?.message);
+        const fallback = await supabase
+          .from("tickets")
+          .select("*")
+          .order("created_at", { ascending: false });
+        if (fallback.error) {
+          console.error("[MyWork] Error fetching tickets:", fallback.error.message);
+          return [];
+        }
+        return fallback.data || [];
+      };
+
+      const fetchLatestTicketUpdates = async (): Promise<Map<string, number>> => {
+        const latestMap = new Map<string, number>();
+        try {
+          const { data, error } = await supabase
+            .from("ticket_updates")
+            .select("ticket_id, created_at")
+            .order("created_at", { ascending: false });
+          if (!error && Array.isArray(data)) {
+            data.forEach((u: { ticket_id?: string; created_at?: string }) => {
+              if (!u.ticket_id || !u.created_at) return;
+              const ms = new Date(u.created_at).getTime();
+              if (isNaN(ms)) return;
+              const prev = latestMap.get(u.ticket_id);
+              if (!prev || ms > prev) {
+                latestMap.set(u.ticket_id, ms);
+              }
+            });
+          }
+        } catch {
+          // Ignore if table unavailable
+        }
+        return latestMap;
+      };
+
+      const fetchAllProjectsDirect = async (): Promise<Project[]> => {
+        try {
+          const { data, error } = await supabase
+            .from("projects")
+            .select("*")
+            .order("created_at", { ascending: false });
+          if (!error && Array.isArray(data)) {
+            return data.map(fromDbProject);
+          }
+          console.warn("[MyWork] Direct projects query warning, falling back:", error?.message);
+        } catch (err) {
+          console.warn("[MyWork] Direct projects query exception:", err);
+        }
+        return fetchProjects(true);
+      };
+
+      const [ticketRows, latestUpdateMap, projects] = await Promise.all([
+        fetchAllTicketsSafe(),
+        fetchLatestTicketUpdates(),
+        fetchAllProjectsDirect(),
+      ]);
+
+      return { ticketRows, latestUpdateMap, projects };
+    },
+    120,
+    forceRefresh
+  );
+}
+
 export async function fetchMyWorkBundle(
   targetUser: Pick<UserSession, "name" | "email"> & { maNhanSu?: string },
   nhanSuList: NhanSu[] = [],
@@ -434,7 +580,7 @@ export async function fetchMyWorkBundle(
 
   return withCache(
     `mywork:${cacheIdentity}`,
-    () => fetchMyWorkBundleUncached(targetUser, nhanSuList),
+    () => fetchMyWorkBundleUncached(targetUser, nhanSuList, forceRefresh),
     120,
     forceRefresh
   );
@@ -442,76 +588,12 @@ export async function fetchMyWorkBundle(
 
 async function fetchMyWorkBundleUncached(
   targetUser: Pick<UserSession, "name" | "email"> & { maNhanSu?: string },
-  nhanSuList: NhanSu[] = []
+  nhanSuList: NhanSu[] = [],
+  forceRefresh = false
 ): Promise<MyWorkBundle> {
   const tokens = buildIdentityTokens(targetUser, nhanSuList);
   const nowMs = Date.now();
-
-  const fetchAllTicketsSafe = async () => {
-    const { data, error } = await supabase
-      .from("tickets")
-      .select("*, customer:customers(id, name)")
-      .order("created_at", { ascending: false });
-
-    if (!error && data) return data;
-
-    console.warn("[MyWork] Fallback fetching tickets without customer join:", error?.message);
-    const fallback = await supabase
-      .from("tickets")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (fallback.error) {
-      console.error("[MyWork] Error fetching tickets:", fallback.error.message);
-      return [];
-    }
-    return fallback.data || [];
-  };
-
-  const fetchLatestTicketUpdates = async (): Promise<Map<string, number>> => {
-    const latestMap = new Map<string, number>();
-    try {
-      const { data, error } = await supabase
-        .from("ticket_updates")
-        .select("ticket_id, created_at")
-        .order("created_at", { ascending: false });
-      if (!error && Array.isArray(data)) {
-        data.forEach((u: { ticket_id?: string; created_at?: string }) => {
-          if (!u.ticket_id || !u.created_at) return;
-          const ms = new Date(u.created_at).getTime();
-          if (isNaN(ms)) return;
-          const prev = latestMap.get(u.ticket_id);
-          if (!prev || ms > prev) {
-            latestMap.set(u.ticket_id, ms);
-          }
-        });
-      }
-    } catch {
-      // Ignore if table unavailable
-    }
-    return latestMap;
-  };
-
-  const fetchAllProjectsDirect = async (): Promise<Project[]> => {
-    try {
-      const { data, error } = await supabase
-        .from("projects")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (!error && Array.isArray(data)) {
-        return data.map(fromDbProject);
-      }
-      console.warn("[MyWork] Direct projects query warning, falling back:", error?.message);
-    } catch (err) {
-      console.warn("[MyWork] Direct projects query exception:", err);
-    }
-    return fetchProjects(true);
-  };
-
-  const [ticketRows, latestUpdateMap, projects] = await Promise.all([
-    fetchAllTicketsSafe(),
-    fetchLatestTicketUpdates(),
-    fetchAllProjectsDirect(),
-  ]);
+  const { ticketRows, latestUpdateMap, projects } = await fetchWorkRawSources(forceRefresh);
 
   const tickets: MyWorkTicketItem[] = [];
   const maintenanceTasks: MyWorkMaintenanceTaskItem[] = [];
@@ -1150,4 +1232,512 @@ export async function quickUpdateMyProjectTask(params: {
   invalidateCache("projects");
   notifyMyWorkUpdated();
   return { success: true };
+}
+
+/**
+ * Fetch ALL tasks across the organization tagged by each assignee's team (bo_phan from nhan_su).
+ * Reuses the shared 120s cached raw sources so /team-work incurs zero redundant Supabase queries.
+ */
+export async function fetchTeamWorkBundle(
+  nhanSuList: NhanSu[] = [],
+  forceRefresh = false
+): Promise<TeamWorkBundle> {
+  const { ticketRows, latestUpdateMap, projects } = await fetchWorkRawSources(forceRefresh);
+  const nowMs = Date.now();
+
+  // Build token -> staff member lookup for fast O(1) team/member resolution
+  const tokenToStaff = new Map<string, NhanSu[]>();
+  const teamMemberCount = new Map<string, number>();
+
+  (nhanSuList || []).forEach((ns) => {
+    const dept = (ns.bo_phan || "").trim();
+    if (dept) {
+      teamMemberCount.set(dept, (teamMemberCount.get(dept) || 0) + 1);
+    }
+    const staffTokens = buildIdentityTokens(
+      { name: ns.ten_nhan_su, email: ns.email, maNhanSu: ns.ma_nhan_su },
+      []
+    );
+    staffTokens.forEach((tok) => {
+      const existing = tokenToStaff.get(tok);
+      if (existing) {
+        if (!existing.some((e) => e.id === ns.id)) existing.push(ns);
+      } else {
+        tokenToStaff.set(tok, [ns]);
+      }
+    });
+  });
+
+  const resolveAssigneeMeta = (rawAssignee: string | string[] | null | undefined): TeamWorkMeta => {
+    const rawList = Array.isArray(rawAssignee)
+      ? rawAssignee.map((s) => String(s || "").trim()).filter(Boolean)
+      : String(rawAssignee || "")
+          .split(/[,;\n/&+]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+    const matchedMembersSet = new Set<string>();
+    const teamNamesSet = new Set<string>();
+
+    rawList.forEach((entry) => {
+      const norm = normalizeToken(entry);
+      if (!norm) return;
+      const stripped = norm.replace(/^(jpt|mr\.?|ms\.?|mrs\.?)\s+/i, "").trim();
+      const hits = tokenToStaff.get(norm) || (stripped ? tokenToStaff.get(stripped) : undefined);
+      if (hits && hits.length > 0) {
+        hits.forEach((ns) => {
+          if (ns.ten_nhan_su) matchedMembersSet.add(ns.ten_nhan_su.trim());
+          const dept = (ns.bo_phan || "").trim();
+          teamNamesSet.add(dept || UNASSIGNED_TEAM_LABEL);
+        });
+      }
+    });
+
+    if (teamNamesSet.size === 0) {
+      teamNamesSet.add(UNASSIGNED_TEAM_LABEL);
+    }
+
+    const matchedMembers = Array.from(matchedMembersSet);
+    const assigneeDisplay =
+      matchedMembers.length > 0
+        ? matchedMembers.join(", ")
+        : rawList.length > 0
+        ? rawList.join(", ")
+        : "Chưa gán";
+
+    return {
+      teamNames: Array.from(teamNamesSet),
+      matchedMembers,
+      assigneeDisplay,
+    };
+  };
+
+  const tickets: TeamWorkTicketItem[] = [];
+  const maintenanceTasks: TeamWorkMaintenanceTaskItem[] = [];
+
+  (ticketRows || []).forEach((row: any) => {
+    const tCode = String(row.ticket_id || "").trim();
+    const upperCode = tCode.toUpperCase();
+    const customerName = row.customer?.name || row.customer_name || "—";
+
+    const isMaintenance =
+      String(row.tt_type || "").toLowerCase() === "maintenance" || upperCode.startsWith("BTR-");
+
+    if (isMaintenance) {
+      const totalCycles = parseInt(row.hold_time, 10) || 1;
+      let parsed: any = {};
+      if (row.remark) {
+        try {
+          parsed = typeof row.remark === "string" ? JSON.parse(row.remark) : row.remark;
+        } catch {
+          parsed = {};
+        }
+      }
+
+      const cycleMeta = parsed?.cycleMeta || {};
+      const taskListsObj: Record<string, Array<{ id: string; name: string; tasks: any[] }>> =
+        parsed?.taskLists && typeof parsed.taskLists === "object" ? parsed.taskLists : {};
+      let legacyTasksObj: Record<string, any[]> =
+        parsed?.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
+      if (
+        Object.keys(taskListsObj).length === 0 &&
+        Object.keys(legacyTasksObj).length === 0 &&
+        parsed &&
+        typeof parsed === "object" &&
+        !parsed.config &&
+        !parsed.cycleMeta
+      ) {
+        legacyTasksObj = parsed;
+      }
+
+      let foundAnyAssignedSubTask = false;
+      const cycleKeys = new Set<string>([
+        ...Object.keys(taskListsObj),
+        ...Object.keys(legacyTasksObj),
+      ]);
+
+      cycleKeys.forEach((cKey) => {
+        const lists = Array.isArray(taskListsObj[cKey])
+          ? taskListsObj[cKey]
+          : Array.isArray(legacyTasksObj[cKey])
+          ? [{ id: "default", name: "Danh sách công việc", tasks: legacyTasksObj[cKey] }]
+          : [];
+
+        lists.forEach((tl) => {
+          const tasksArr = Array.isArray(tl.tasks) ? tl.tasks : [];
+          const nameById = new Map<string, string>();
+          tasksArr.forEach((tk) => {
+            if (tk?.id) nameById.set(tk.id, tk.name || "");
+          });
+
+          tasksArr.forEach((tk) => {
+            if (!tk) return;
+            const assigneesArr: string[] = Array.isArray(tk.assignees)
+              ? tk.assignees.map((s: any) => String(s || "").trim()).filter(Boolean)
+              : typeof tk.assignees === "string" && tk.assignees.trim()
+              ? tk.assignees.split(/[,;/]+/).map((s: string) => s.trim()).filter(Boolean)
+              : [];
+
+            if (assigneesArr.length === 0) return;
+
+            foundAnyAssignedSubTask = true;
+            const meta = resolveAssigneeMeta(assigneesArr);
+            const prog = normalizeMaintProgress(tk);
+            const isCompleted = normalizeTaskStatusFlag(tk.status, prog);
+            const startDateObj = parseDateSafe(tk.startDate || cycleMeta?.[cKey]?.startDate);
+            const dueDate = parseDateSafe(tk.endDate || cycleMeta?.[cKey]?.endDate);
+            const taskStatusStr =
+              tk.status ||
+              (isCompleted ? "Hoàn thành" : prog > 0 ? "Đang thực hiện" : "Chưa thực hiện");
+            const dueAlert = computeDueTaskAlert(
+              isCompleted,
+              startDateObj,
+              dueDate,
+              taskStatusStr,
+              prog,
+              tk.updatedAt,
+              nowMs
+            );
+
+            maintenanceTasks.push({
+              key: `mt-${row.id}-c${cKey}-${tk.id}`,
+              planDbId: row.id,
+              planCode: tCode || "BTR",
+              planTitle: row.title || "Kế hoạch bảo trì",
+              customerName,
+              cycleNum: cKey,
+              totalCycles,
+              taskListName: tl.name,
+              isPlanLevel: false,
+              taskId: tk.id,
+              parentTaskName: tk.parentId ? nameById.get(tk.parentId) : undefined,
+              title: tk.name || "(Chưa đặt tên task)",
+              assignees: assigneesArr,
+              startDate: tk.startDate || cycleMeta?.[cKey]?.startDate || "",
+              endDate: tk.endDate || cycleMeta?.[cKey]?.endDate || "",
+              status: taskStatusStr,
+              progress: prog,
+              notes: tk.notes || "",
+              updatedAt: tk.updatedAt || undefined,
+              isCompleted,
+              isOverdue: dueAlert.isOverdue,
+              alertLevel: dueAlert.alertLevel,
+              overdueHours: dueAlert.overdueHours,
+              href: `/maintenance/${row.id}`,
+              rawRemark: row.remark,
+              ...meta,
+            });
+          });
+        });
+      });
+
+      if (!foundAnyAssignedSubTask && String(row.assigned || "").trim()) {
+        const activeCycleKey = "1";
+        const cStatus = cycleMeta?.[activeCycleKey]?.status || row.tt_status || "Đang kế hoạch";
+        const isCompleted = normalizeTaskStatusFlag(cStatus);
+        const startStr = cycleMeta?.[activeCycleKey]?.startDate || parsed?.config?.startDate || "";
+        const endStr = cycleMeta?.[activeCycleKey]?.endDate || "";
+        const startDateObj = parseDateSafe(startStr);
+        const dueDate = parseDateSafe(endStr || startStr);
+        const dueAlert = computeDueTaskAlert(
+          isCompleted,
+          startDateObj,
+          dueDate,
+          cStatus,
+          isCompleted ? 100 : 0,
+          cycleMeta?.[activeCycleKey]?.updatedAt || row.updated_at,
+          nowMs
+        );
+        const meta = resolveAssigneeMeta(row.assigned);
+
+        maintenanceTasks.push({
+          key: `mt-plan-${row.id}`,
+          planDbId: row.id,
+          planCode: tCode || "BTR",
+          planTitle: row.title || "Kế hoạch bảo trì",
+          customerName,
+          cycleNum: activeCycleKey,
+          totalCycles,
+          isPlanLevel: true,
+          title: row.title || "Kế hoạch bảo trì",
+          assignees: String(row.assigned || "")
+            .split(/[,;/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          startDate: startStr,
+          endDate: endStr,
+          status: cStatus,
+          progress: isCompleted ? 100 : 0,
+          notes: "",
+          updatedAt: cycleMeta?.[activeCycleKey]?.updatedAt || row.updated_at || undefined,
+          isCompleted,
+          isOverdue: dueAlert.isOverdue,
+          alertLevel: dueAlert.alertLevel,
+          overdueHours: dueAlert.overdueHours,
+          href: `/maintenance/${row.id}`,
+          rawRemark: row.remark,
+          ...meta,
+        });
+      }
+      return;
+    }
+
+    // Skip raw request rows (CR-, TH-, SR-, TR-)
+    const isRawRequest =
+      upperCode.startsWith("CR-") ||
+      upperCode.startsWith("TH-") ||
+      upperCode.startsWith("SR-") ||
+      upperCode.startsWith("TR-");
+    if (isRawRequest) return;
+
+    const statusStr = row.tt_status || "In progress";
+    const isCompleted = normalizeTaskStatusFlag(statusStr);
+    const slaStr = row.sla_time || getDefaultSlaDuration(row.priority) || "—";
+    const slaStatusLower = String(row.sla_status || "").toLowerCase();
+
+    const startRefStr = row.start_time || row.request_time || row.created_at;
+    const startMs = startRefStr ? new Date(startRefStr).getTime() : NaN;
+    const endRefStr = isCompleted
+      ? row.end_time || row.close_time || row.tt_close_time || row.updated_at
+      : null;
+    const endMs = endRefStr ? new Date(endRefStr).getTime() : nowMs;
+    const durationMs = !isNaN(startMs) && !isNaN(endMs) ? Math.max(0, endMs - startMs) : 0;
+    const durationLabel = !isNaN(startMs) ? formatDurationVN(durationMs) : "—";
+    const durationHours = durationMs / 3600000;
+
+    const slaDurationMs =
+      parseSlaDurationMs(row.sla_time) ?? parseSlaDurationMs(getDefaultSlaDuration(row.priority));
+    let isOverdue = false;
+    let computedDeadlineIso: string | undefined = undefined;
+    if (!isCompleted) {
+      if (slaDurationMs && !isNaN(startMs)) {
+        computedDeadlineIso = new Date(startMs + slaDurationMs).toISOString();
+      }
+      if (
+        slaStatusLower.includes("breach") ||
+        slaStatusLower.includes("fail") ||
+        slaStatusLower.includes("over") ||
+        slaStatusLower.includes("vi phạm") ||
+        slaStatusLower.includes("quá hạn")
+      ) {
+        isOverdue = true;
+      } else if (slaDurationMs && durationMs > slaDurationMs) {
+        isOverdue = true;
+      }
+    }
+
+    const latestExplicitUpdateMs = latestUpdateMap.get(row.id) || 0;
+    const createdMs = row.created_at ? new Date(row.created_at).getTime() : 0;
+    const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+    const hasExplicitUpdate =
+      latestExplicitUpdateMs > 0 ||
+      (updatedMs > 0 && createdMs > 0 && updatedMs - createdMs > 120000);
+
+    const candidateMs = [latestExplicitUpdateMs, updatedMs, createdMs].filter(
+      (v) => !isNaN(v) && v > 0
+    );
+    const lastActivityMs = candidateMs.length > 0 ? Math.max(...candidateMs) : nowMs;
+    const unupdatedMs = hasExplicitUpdate
+      ? Math.max(0, nowMs - lastActivityMs)
+      : Math.max(durationMs, Math.max(0, nowMs - lastActivityMs));
+    const hoursSinceUpdate = Math.max(0, Math.floor(unupdatedMs / 3600000));
+    const isStale48h = !isCompleted && unupdatedMs >= 48 * 3600000;
+
+    let alertLevel: MyWorkAlertLevel = "none";
+    let overdueHours = 0;
+    if (!isCompleted) {
+      const isTicketExpired = isOverdue || durationHours > 48;
+      if (isTicketExpired) {
+        isOverdue = true;
+        overdueHours = hoursSinceUpdate;
+        alertLevel = unupdatedMs > 48 * 3600000 ? "red" : "orange";
+      } else {
+        const stNorm = normalizeToken(statusStr);
+        const stepNorm = normalizeToken(row.progress);
+        const isTicketNotStarted =
+          stNorm === "pending" ||
+          stNorm === "new" ||
+          stNorm === "open" ||
+          stNorm.includes("chua") ||
+          (!hasExplicitUpdate && (!stepNorm || stepNorm === "create" || stepNorm === "—"));
+        const isApproachingDue =
+          slaStatusLower.includes("going") ||
+          (slaDurationMs !== null && durationMs >= slaDurationMs * 0.5);
+        if (isTicketNotStarted && isApproachingDue) {
+          alertLevel = "yellow";
+        }
+      }
+    }
+
+    const meta = resolveAssigneeMeta(row.assigned);
+
+    tickets.push({
+      id: row.id,
+      ticketId: tCode || row.id,
+      title: row.title || "(Chưa có tiêu đề)",
+      customerName,
+      priority: row.priority || "—",
+      sla: slaStr,
+      slaDeadline: computedDeadlineIso,
+      status: statusStr,
+      progressStep: row.progress || "—",
+      assigned: row.assigned || "",
+      following: row.following || "",
+      startTime: row.start_time || undefined,
+      createdAt: row.created_at || undefined,
+      lastUpdatedAt: new Date(lastActivityMs).toISOString(),
+      durationMs,
+      durationLabel,
+      hoursSinceUpdate,
+      isStale48h,
+      isCompleted,
+      isOverdue,
+      alertLevel,
+      overdueHours,
+      href: `/tickets/${row.id}`,
+      ...meta,
+    });
+  });
+
+  // Scan ALL projects & assigned tasks across M-Plan and S-Plans
+  const projectTasks: TeamWorkProjectTaskItem[] = [];
+
+  (projects || []).forEach((proj) => {
+    const plansToScan: Array<{ id: string; name: string; tasks: ProjectTask[] }> = [
+      { id: "main", name: proj.mainPlanName || "M-Plan", tasks: proj.plan || [] },
+      ...(proj.subPlans || []).map((sp, idx) => ({
+        id: sp.id,
+        name: sp.name || `S-Plan ${idx + 1}`,
+        tasks: sp.tasks || [],
+      })),
+    ];
+
+    let hasAnyAssignedTaskInProj = false;
+
+    plansToScan.forEach((pl) => {
+      pl.tasks.forEach((tk, idx) => {
+        if (!tk) return;
+        const rawAssignee =
+          tk.assignee ||
+          (Array.isArray((tk as any).assignees)
+            ? (tk as any).assignees.join(", ")
+            : (tk as any).assignees || "");
+        if (!String(rawAssignee || "").trim()) return;
+
+        hasAnyAssignedTaskInProj = true;
+        const meta = resolveAssigneeMeta(rawAssignee);
+
+        let prog =
+          tk.progress !== undefined ? Number(tk.progress) : tk.status === "Completed" ? 100 : 0;
+        if (isNaN(prog)) prog = 0;
+        if (tk.status === "Completed" && prog <= 1) prog = 100;
+        if (prog > 0 && prog <= 1 && tk.status !== "Completed") prog = Math.round(prog * 100);
+        prog = Math.max(0, Math.min(100, Math.round(prog)));
+
+        const isCompleted = prog >= 100 || tk.status === "Completed";
+        const startDateObj = parseDateSafe(tk.startDate || tk.actualStartDate);
+        const dueDate = parseDateSafe(tk.endDate || tk.actualEndDate);
+        const normalizedProjTaskStatus: ProjectTask["status"] = isCompleted
+          ? "Completed"
+          : prog > 0 || tk.status === "In Progress"
+          ? "In Progress"
+          : "Todo";
+        const dueAlert = computeDueTaskAlert(
+          isCompleted,
+          startDateObj,
+          dueDate,
+          normalizedProjTaskStatus,
+          prog,
+          tk.updatedAt,
+          nowMs
+        );
+
+        projectTasks.push({
+          key: `proj-${proj.id}-${pl.id}-${tk.id || idx}`,
+          projectId: proj.id,
+          projectCode: proj.code,
+          projectName: proj.name,
+          projectCustomer: proj.customer || "—",
+          projectManager: proj.manager || "—",
+          projectStatus: proj.status || "Đang triển khai",
+          planId: pl.id,
+          planName: pl.name,
+          isProjectManagerOnly: false,
+          taskId: tk.id,
+          taskIndex: tk.taskIndex,
+          title: tk.title || "(Chưa đặt tên công việc)",
+          assignee: String(rawAssignee),
+          startDate: tk.startDate || "",
+          endDate: tk.endDate || "",
+          actualStartDate: tk.actualStartDate || "",
+          actualEndDate: tk.actualEndDate || "",
+          status: normalizedProjTaskStatus,
+          progress: prog,
+          notes: tk.notes || "",
+          updatedAt: tk.updatedAt || undefined,
+          isCompleted,
+          isOverdue: dueAlert.isOverdue,
+          alertLevel: dueAlert.alertLevel,
+          overdueHours: dueAlert.overdueHours,
+          href: `/projects/${proj.id}?tab=plan`,
+          ...meta,
+        });
+      });
+    });
+
+    if (!hasAnyAssignedTaskInProj && String(proj.manager || "").trim()) {
+      const isCompleted = normalizeTaskStatusFlag(proj.status, proj.progress);
+      const startDateObj = parseDateSafe(proj.startDate);
+      const dueDate = parseDateSafe(proj.endDate);
+      const dueAlert = computeDueTaskAlert(
+        isCompleted,
+        startDateObj,
+        dueDate,
+        proj.status,
+        proj.progress,
+        undefined,
+        nowMs
+      );
+      const meta = resolveAssigneeMeta(proj.manager);
+
+      projectTasks.push({
+        key: `proj-pm-${proj.id}`,
+        projectId: proj.id,
+        projectCode: proj.code,
+        projectName: proj.name,
+        projectCustomer: proj.customer || "—",
+        projectManager: proj.manager || "—",
+        projectStatus: proj.status || "Đang triển khai",
+        planId: "main",
+        planName: "Quản lý dự án (PM)",
+        isProjectManagerOnly: true,
+        title: `Quản lý dự án: ${proj.name}`,
+        assignee: proj.manager || "",
+        startDate: proj.startDate || "",
+        endDate: proj.endDate || "",
+        actualStartDate: "",
+        actualEndDate: "",
+        status: isCompleted ? "Completed" : (proj.progress || 0) > 0 ? "In Progress" : "Todo",
+        progress: proj.progress || 0,
+        notes: "",
+        isCompleted,
+        isOverdue: dueAlert.isOverdue,
+        alertLevel: dueAlert.alertLevel,
+        overdueHours: dueAlert.overdueHours,
+        href: `/projects/${proj.id}`,
+        ...meta,
+      });
+    }
+  });
+
+  const teams = Array.from(teamMemberCount.entries())
+    .map(([name, memberCount]) => ({ name, memberCount }))
+    .sort((a, b) => a.name.localeCompare(b.name, "vi"));
+
+  return {
+    tickets,
+    maintenanceTasks,
+    projectTasks,
+    teams,
+  };
 }

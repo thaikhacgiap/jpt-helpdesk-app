@@ -44,6 +44,7 @@ import {
 export const SYSTEM_MENUS = [
   { path: "/dashboard", label: "Dashboard (Bảng điều khiển)" },
   { path: "/my-work", label: "Công việc của tôi (Ticket, Bảo trì & Dự án được gán)" },
+  { path: "/team-work", label: "Công việc của team (Theo dõi công việc theo team/phòng ban)" },
   { path: "/requests", label: "Yêu cầu (Danh sách & Phân công)" },
   { path: "/tickets", label: "Quản lý Ticket (Xử lý vé hỗ trợ)" },
   { path: "/maintenance", label: "Dịch vụ Bảo trì (Kế hoạch định kỳ)" },

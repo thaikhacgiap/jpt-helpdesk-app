@@ -201,8 +201,8 @@ export default function Sidebar() {
           </div>
         </div>
 
-        {/* DASHBOARD & CÔNG VIỆC CỦA TÔI (STANDALONE AT TOP OUTSIDE DỊCH VỤ) */}
-        {(showLink("/dashboard") || showLink("/my-work")) && (
+        {/* DASHBOARD, CÔNG VIỆC CỦA TÔI & CÔNG VIỆC CỦA TEAM (STANDALONE AT TOP OUTSIDE DỊCH VỤ) */}
+        {(showLink("/dashboard") || showLink("/my-work") || showLink("/team-work")) && (
           <div className="mb-5 space-y-1">
             {showLink("/dashboard") && (
               <Link
@@ -220,6 +220,15 @@ export default function Sidebar() {
               >
                 <ClipboardCheck size={18} className="shrink-0" />
                 <span className="truncate">Công việc của tôi</span>
+              </Link>
+            )}
+            {showLink("/team-work") && (
+              <Link
+                href="/team-work"
+                className={menuItemClass({ isActive: pathname.startsWith("/team-work") })}
+              >
+                <UsersRound size={18} className="shrink-0" />
+                <span className="truncate">Công việc của team</span>
               </Link>
             )}
           </div>

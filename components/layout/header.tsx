@@ -16,6 +16,7 @@ import {
   UserCheck,
   PhoneCall,
   User,
+  UsersRound,
   Server,
 } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth-operations";
@@ -59,6 +60,7 @@ const EMPTY_ALERTS: MyWorkAlertSummary = {
 
 const getIconForTitle = (title: string) => {
   const t = title.toLowerCase();
+  if (t.includes("công việc của team") || t.includes("team")) return <UsersRound size={18} />;
   if (t.includes("công việc")) return <ClipboardCheck size={18} />;
   if (t.includes("bảng điều khiển") || t.includes("dashboard")) return <LayoutDashboard size={18} />;
   if (t.includes("khách hàng")) return <Users size={18} />;
