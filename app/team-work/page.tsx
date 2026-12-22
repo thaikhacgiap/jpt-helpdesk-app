@@ -368,6 +368,158 @@ export default function TeamWorkPage() {
     });
   }, [teamScopedMaintenance, selectedMember, statusFilter, q]);
 
+  // Organize maintenance rows strictly as Main Task -> its Subtasks (per plan + cycle)
+  const maintenanceDisplayRows = useMemo(() => {
+    type DisplayRow = {
+      rowKey: string;
+      item: TeamWorkMaintenanceTaskItem;
+      isSubtask: boolean;
+      isParentContext?: boolean;
+    };
+
+    const planCycleOrder: string[] = [];
+    const byPlanCycle = new Map<string, TeamWorkMaintenanceTaskItem[]>();
+
+    filteredMaintenance.forEach((m) => {
+      const pcKey = `${m.planDbId}__c${m.cycleNum}`;
+      if (!byPlanCycle.has(pcKey)) {
+        planCycleOrder.push(pcKey);
+        byPlanCycle.set(pcKey, []);
+      }
+      byPlanCycle.get(pcKey)!.push(m);
+    });
+
+    const rows: DisplayRow[] = [];
+
+    planCycleOrder.forEach((pcKey) => {
+      const items = byPlanCycle.get(pcKey) || [];
+      const mainById = new Map<string, TeamWorkMaintenanceTaskItem>();
+      const subsByParentKey = new Map<string, TeamWorkMaintenanceTaskItem[]>();
+      const standaloneMains: TeamWorkMaintenanceTaskItem[] = [];
+
+      items.forEach((it) => {
+        const isSub = !it.isPlanLevel && Boolean(it.parentTaskId || it.parentTaskName);
+        if (isSub) {
+          const pKey = it.parentTaskId || `name:${it.parentTaskName}`;
+          const list = subsByParentKey.get(pKey) || [];
+          list.push(it);
+          subsByParentKey.set(pKey, list);
+        } else if (it.taskId) {
+          mainById.set(it.taskId, it);
+        } else {
+          standaloneMains.push(it);
+        }
+      });
+
+      type MainGroup = {
+        order: number;
+        mainItem: TeamWorkMaintenanceTaskItem;
+        isParentContext: boolean;
+        subtasks: TeamWorkMaintenanceTaskItem[];
+      };
+
+      const groups: MainGroup[] = [];
+      const consumedParentKeys = new Set<string>();
+
+      // 1. Direct main tasks (plus any subtasks belonging to them)
+      mainById.forEach((mainItem, taskId) => {
+        const byIdSubs = subsByParentKey.get(taskId) || [];
+        const byNameKey = `name:${mainItem.title}`;
+        const byNameSubs = subsByParentKey.get(byNameKey) || [];
+        consumedParentKeys.add(taskId);
+        consumedParentKeys.add(byNameKey);
+
+        const subs = [...byIdSubs, ...byNameSubs].sort(
+          (a, b) => (a.orderIndex ?? 9999) - (b.orderIndex ?? 9999)
+        );
+        groups.push({
+          order: mainItem.orderIndex ?? 9999,
+          mainItem,
+          isParentContext: false,
+          subtasks: subs,
+        });
+      });
+
+      // 2. Subtask groups whose parent main task wasn't directly in filteredMaintenance
+      subsByParentKey.forEach((subs, pKey) => {
+        if (consumedParentKeys.has(pKey)) return;
+        const sortedSubs = [...subs].sort(
+          (a, b) => (a.orderIndex ?? 9999) - (b.orderIndex ?? 9999)
+        );
+        const sample = sortedSubs[0];
+        const pm = sample.parentTask;
+
+        const syntheticMain: TeamWorkMaintenanceTaskItem = {
+          key: `mt-parent-${sample.planDbId}-c${sample.cycleNum}-${pm?.taskId || pKey}`,
+          planDbId: sample.planDbId,
+          planCode: sample.planCode,
+          planTitle: sample.planTitle,
+          customerName: sample.customerName,
+          cycleNum: sample.cycleNum,
+          totalCycles: sample.totalCycles,
+          taskListName: sample.taskListName,
+          isPlanLevel: !pm?.taskId,
+          taskId: pm?.taskId || sample.parentTaskId,
+          orderIndex: pm?.orderIndex,
+          title: pm?.title || sample.parentTaskName || "Main task",
+          assignees: pm?.assignees || [],
+          startDate: pm?.startDate || sample.startDate,
+          endDate: pm?.endDate || sample.endDate,
+          status: pm?.status || sample.status,
+          progress: pm?.progress ?? 0,
+          notes: pm?.notes || "",
+          updatedAt: pm?.updatedAt,
+          isCompleted: pm?.isCompleted ?? false,
+          isOverdue: pm?.isOverdue ?? sample.isOverdue,
+          alertLevel: pm?.alertLevel ?? sample.alertLevel,
+          overdueHours: pm?.overdueHours ?? sample.overdueHours,
+          href: sample.href,
+          rawRemark: sample.rawRemark,
+          teamNames: sample.teamNames,
+          matchedMembers: [],
+          assigneeDisplay: pm?.assigneeDisplay || "—",
+        };
+
+        groups.push({
+          order: pm?.orderIndex ?? (sortedSubs[0]?.orderIndex ?? 9999) - 0.5,
+          mainItem: syntheticMain,
+          isParentContext: true,
+          subtasks: sortedSubs,
+        });
+      });
+
+      // 3. Plan-level rows without taskId
+      standaloneMains.forEach((mainItem) => {
+        groups.push({
+          order: mainItem.orderIndex ?? 9999,
+          mainItem,
+          isParentContext: false,
+          subtasks: [],
+        });
+      });
+
+      groups.sort((a, b) => a.order - b.order);
+
+      groups.forEach((g) => {
+        rows.push({
+          rowKey: g.mainItem.key,
+          item: g.mainItem,
+          isSubtask: false,
+          isParentContext: g.isParentContext,
+        });
+        g.subtasks.forEach((sub) => {
+          rows.push({
+            rowKey: sub.key,
+            item: sub,
+            isSubtask: true,
+          });
+        });
+      });
+    });
+
+    return rows;
+  }, [filteredMaintenance]);
+
   const filteredProjectTasks = useMemo(() => {
     return teamScopedProjects.filter((p) => {
       if (!matchesMember(p.matchedMembers, p.assigneeDisplay)) return false;
@@ -1103,11 +1255,11 @@ export default function TeamWorkPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[980px]">
+                    <table className="w-full text-left border-collapse min-w-[960px]">
                       <thead>
                         <tr className="bg-[#f0fdfa]/90 text-slate-600 text-[11px] font-semibold border-b border-teal-200/70">
-                          <th className="py-1.5 px-2.5 w-44 border-r border-teal-200/60">Kế hoạch / Lần</th>
-                          <th className="py-1.5 px-2.5 border-r border-teal-200/60">Công việc (Task con)</th>
+                          <th className="py-1.5 px-2.5 w-40 border-r border-teal-200/60">Kế hoạch / Lần</th>
+                          <th className="py-1.5 px-2.5 border-r border-teal-200/60">Công việc (Main task → Subtask)</th>
                           <th className="py-1.5 px-2.5 w-52 border-r border-teal-200/60">Khách hàng</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-teal-200/60">Người thực hiện</th>
                           <th className="py-1.5 px-2.5 w-36 border-r border-teal-200/60">Thời gian</th>
@@ -1116,67 +1268,87 @@ export default function TeamWorkPage() {
                           <th className="py-1.5 px-2 w-16 text-center">Sửa</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-200/80 text-xs">
-                        {filteredMaintenance.map((mt) => (
+                      <tbody className="divide-y divide-slate-200/75 text-xs">
+                        {maintenanceDisplayRows.map(({ rowKey, item: mt, isSubtask }) => (
                           <tr
-                            key={mt.key}
+                            key={rowKey}
                             onClick={() => openEditMaintenance(mt)}
-                            className="bg-white hover:bg-teal-50/35 transition-colors cursor-pointer"
+                            className={`transition-colors cursor-pointer ${
+                              isSubtask
+                                ? "bg-white hover:bg-teal-50/30"
+                                : "bg-teal-50/35 hover:bg-teal-50/75"
+                            }`}
                           >
-                            <td className="py-1.5 px-2.5 align-middle border-r border-slate-200/80">
-                              <div className="flex items-center gap-1 whitespace-nowrap">
-                                <span className="font-semibold text-teal-700 text-[11.5px]">{mt.planCode}</span>
-                                <span className="px-1 py-0.2 rounded bg-teal-50 border border-teal-200/80 text-teal-800 text-[10px] font-semibold">
+                            <td
+                              className="py-1 px-2.5 align-middle border-r border-slate-200/80 whitespace-nowrap"
+                              title={`${mt.planCode} · Lần ${mt.cycleNum}/${mt.totalCycles} — ${mt.planTitle}`}
+                            >
+                              <div className="flex items-center gap-1">
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    isSubtask ? "text-slate-400 font-medium" : "text-teal-700"
+                                  }`}
+                                >
+                                  {mt.planCode}
+                                </span>
+                                <span
+                                  className={`px-1 py-0.2 rounded text-[10px] font-semibold border ${
+                                    isSubtask
+                                      ? "bg-slate-50 border-slate-200 text-slate-500"
+                                      : "bg-teal-50 border-teal-200/80 text-teal-800"
+                                  }`}
+                                >
                                   Lần {mt.cycleNum}/{mt.totalCycles}
                                 </span>
                               </div>
-                              <div
-                                className="text-[10.5px] text-slate-500 truncate max-w-[165px] leading-tight mt-0.5"
-                                title={mt.planTitle}
-                              >
-                                {mt.planTitle}
-                              </div>
                             </td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-200/80 align-middle">
-                              {mt.parentTaskName && (
-                                <div className="text-[10.5px] text-slate-400 leading-tight truncate max-w-[340px]" title={mt.parentTaskName}>
-                                  {mt.parentTaskName}
+                            <td
+                              className="py-1 px-2.5 border-r border-slate-200/80 align-middle max-w-[360px]"
+                              title={mt.notes ? `${mt.title}\nGhi chú: ${mt.notes}` : mt.title}
+                            >
+                              {isSubtask ? (
+                                <div className="pl-4 flex items-center gap-1.5 min-w-0">
+                                  <span className="text-teal-500 shrink-0 text-[11px] leading-none">↳</span>
+                                  <span className="text-slate-700 truncate">{mt.title}</span>
                                 </div>
-                              )}
-                              <div className="font-medium text-slate-800 leading-snug">
-                                {mt.title}
-                              </div>
-                              {mt.notes && (
-                                <div className="text-[10.5px] text-slate-500 truncate max-w-[340px]" title={mt.notes}>
-                                  Ghi chú: {mt.notes}
+                              ) : (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-teal-600 shrink-0" />
+                                  <span className="font-semibold text-slate-800 truncate">{mt.title}</span>
                                 </div>
                               )}
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11.5px] text-slate-600 border-r border-slate-200/80 whitespace-normal break-words leading-snug align-middle">
+                            <td
+                              className="py-1 px-2.5 text-[11.5px] text-slate-600 border-r border-slate-200/80 align-middle max-w-[210px] truncate whitespace-nowrap"
+                              title={mt.customerName}
+                            >
                               {mt.customerName}
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11.5px] border-r border-slate-200/80 align-middle">
-                              <div className="font-medium text-slate-800 leading-snug">
+                            <td
+                              className="py-1 px-2.5 text-[11.5px] border-r border-slate-200/80 align-middle max-w-[150px] truncate whitespace-nowrap"
+                              title={
+                                isViewingAllTeams && mt.teamNames.length > 0
+                                  ? `${mt.assigneeDisplay} (${mt.teamNames.join(", ")})`
+                                  : mt.assigneeDisplay
+                              }
+                            >
+                              <span
+                                className={
+                                  mt.assigneeDisplay === "—"
+                                    ? "text-slate-400"
+                                    : isSubtask
+                                    ? "font-medium text-slate-800"
+                                    : "font-semibold text-slate-800"
+                                }
+                              >
                                 {mt.assigneeDisplay}
-                              </div>
-                              {isViewingAllTeams && (
-                                <div className="flex flex-wrap gap-1 mt-0.5">
-                                  {mt.teamNames.map((tn) => (
-                                    <span
-                                      key={tn}
-                                      className="px-1 rounded bg-slate-100 text-slate-500 text-[10px]"
-                                    >
-                                      {tn}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
+                              </span>
                             </td>
-                            <td className="py-1.5 px-2.5 text-[11px] text-slate-600 whitespace-nowrap tabular-nums border-r border-slate-200/80 align-middle">
+                            <td className="py-1 px-2.5 text-[11px] text-slate-600 whitespace-nowrap tabular-nums border-r border-slate-200/80 align-middle">
                               {fmtShortDate(mt.startDate)}
                               {mt.endDate ? ` → ${fmtShortDate(mt.endDate)}` : ""}
                             </td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-200/80 align-middle">
+                            <td className="py-1 px-2.5 border-r border-slate-200/80 align-middle whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
                                 <div className="flex-1 h-1.5 rounded bg-slate-200/80 overflow-hidden">
                                   <div
@@ -1197,9 +1369,9 @@ export default function TeamWorkPage() {
                                 </span>
                               </div>
                             </td>
-                            <td className="py-1.5 px-2.5 whitespace-nowrap border-r border-slate-200/80 text-center align-middle">
+                            <td className="py-1 px-2.5 whitespace-nowrap border-r border-slate-200/80 text-center align-middle">
                               <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                className={`inline-block px-2 py-0.2 rounded-full text-[10.5px] font-semibold ${
                                   mt.alertLevel === "red"
                                     ? "bg-red-50 text-red-700 border border-red-200"
                                     : mt.alertLevel === "orange"
@@ -1223,7 +1395,7 @@ export default function TeamWorkPage() {
                               </span>
                             </td>
                             <td
-                              className="py-1.5 px-2 text-center whitespace-nowrap align-middle"
+                              className="py-1 px-2 text-center whitespace-nowrap align-middle"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center gap-1">
@@ -1233,14 +1405,14 @@ export default function TeamWorkPage() {
                                   className="p-1 rounded border border-slate-200 bg-white hover:bg-teal-50 hover:border-teal-300 text-slate-700 cursor-pointer"
                                   title="Cập nhật nhanh"
                                 >
-                                  <Pencil size={12} />
+                                  <Pencil size={11} />
                                 </button>
                                 <Link
                                   href={mt.href}
                                   className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[#1f4fd1]"
                                   title="Mở trang Kế hoạch Bảo trì"
                                 >
-                                  <ExternalLink size={12} />
+                                  <ExternalLink size={11} />
                                 </Link>
                               </div>
                             </td>

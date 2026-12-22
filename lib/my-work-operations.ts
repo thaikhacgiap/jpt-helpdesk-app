@@ -61,6 +61,24 @@ export interface MyWorkTicketItem {
   href: string;
 }
 
+export interface MyWorkMaintenanceParentMeta {
+  taskId: string;
+  title: string;
+  assignees: string[];
+  assigneeDisplay?: string;
+  startDate: string;
+  endDate: string;
+  status: string;
+  progress: number;
+  notes: string;
+  updatedAt?: string;
+  isCompleted: boolean;
+  isOverdue: boolean;
+  alertLevel: MyWorkAlertLevel;
+  overdueHours: number;
+  orderIndex?: number;
+}
+
 export interface MyWorkMaintenanceTaskItem {
   key: string; // unique composite key
   planDbId: string;
@@ -72,7 +90,10 @@ export interface MyWorkMaintenanceTaskItem {
   taskListName?: string;
   isPlanLevel: boolean; // true if whole plan assigned (no specific subtask)
   taskId?: string;
+  parentTaskId?: string;
   parentTaskName?: string;
+  parentTask?: MyWorkMaintenanceParentMeta;
+  orderIndex?: number;
   title: string;
   assignees: string[];
   startDate: string;
@@ -650,12 +671,59 @@ async function fetchMyWorkBundleUncached(
 
         lists.forEach((tl) => {
           const tasksArr = Array.isArray(tl.tasks) ? tl.tasks : [];
-          const nameById = new Map<string, string>();
-          tasksArr.forEach((tk) => {
-            if (tk?.id) nameById.set(tk.id, tk.name || "");
+          const taskById = new Map<string, any>();
+          const orderById = new Map<string, number>();
+          tasksArr.forEach((tk, idx) => {
+            if (tk?.id) {
+              taskById.set(tk.id, tk);
+              orderById.set(tk.id, typeof tk.orderIndex === "number" ? tk.orderIndex : idx);
+            }
           });
 
-          tasksArr.forEach((tk) => {
+          const buildParentMeta = (parentId?: string | null): MyWorkMaintenanceParentMeta | undefined => {
+            if (!parentId) return undefined;
+            const ptk = taskById.get(parentId);
+            if (!ptk) return undefined;
+            const pAssignees: string[] = Array.isArray(ptk.assignees)
+              ? ptk.assignees.map((s: any) => String(s || "").trim()).filter(Boolean)
+              : typeof ptk.assignees === "string" && ptk.assignees.trim()
+              ? ptk.assignees.split(/[,;/]+/).map((s: string) => s.trim()).filter(Boolean)
+              : [];
+            const pProg = normalizeMaintProgress(ptk);
+            const pCompleted = normalizeTaskStatusFlag(ptk.status, pProg);
+            const pStartObj = parseDateSafe(ptk.startDate || cycleMeta?.[cKey]?.startDate);
+            const pDueObj = parseDateSafe(ptk.endDate || cycleMeta?.[cKey]?.endDate);
+            const pStatusStr =
+              ptk.status || (pCompleted ? "Hoàn thành" : pProg > 0 ? "Đang thực hiện" : "Chưa thực hiện");
+            const pAlert = computeDueTaskAlert(
+              pCompleted,
+              pStartObj,
+              pDueObj,
+              pStatusStr,
+              pProg,
+              ptk.updatedAt,
+              nowMs
+            );
+            return {
+              taskId: ptk.id,
+              title: ptk.name || "(Chưa đặt tên task)",
+              assignees: pAssignees,
+              assigneeDisplay: pAssignees.join(", ") || "—",
+              startDate: ptk.startDate || cycleMeta?.[cKey]?.startDate || "",
+              endDate: ptk.endDate || cycleMeta?.[cKey]?.endDate || "",
+              status: pStatusStr,
+              progress: pProg,
+              notes: ptk.notes || "",
+              updatedAt: ptk.updatedAt || undefined,
+              isCompleted: pCompleted,
+              isOverdue: pAlert.isOverdue,
+              alertLevel: pAlert.alertLevel,
+              overdueHours: pAlert.overdueHours,
+              orderIndex: orderById.get(ptk.id),
+            };
+          };
+
+          tasksArr.forEach((tk, idx) => {
             if (!tk) return;
             const assigneesArr: string[] = Array.isArray(tk.assignees)
               ? tk.assignees
@@ -681,6 +749,7 @@ async function fetchMyWorkBundleUncached(
               tk.updatedAt,
               nowMs
             );
+            const parentMeta = buildParentMeta(tk.parentId);
 
             maintenanceTasks.push({
               key: `mt-${row.id}-c${cKey}-${tk.id}`,
@@ -693,7 +762,10 @@ async function fetchMyWorkBundleUncached(
               taskListName: tl.name,
               isPlanLevel: false,
               taskId: tk.id,
-              parentTaskName: tk.parentId ? nameById.get(tk.parentId) : undefined,
+              parentTaskId: tk.parentId || undefined,
+              parentTaskName: parentMeta?.title,
+              parentTask: parentMeta,
+              orderIndex: typeof tk.orderIndex === "number" ? tk.orderIndex : idx,
               title: tk.name || "(Chưa đặt tên task)",
               assignees: assigneesArr,
               startDate: tk.startDate || cycleMeta?.[cKey]?.startDate || "",
@@ -1365,12 +1437,61 @@ export async function fetchTeamWorkBundle(
 
         lists.forEach((tl) => {
           const tasksArr = Array.isArray(tl.tasks) ? tl.tasks : [];
-          const nameById = new Map<string, string>();
-          tasksArr.forEach((tk) => {
-            if (tk?.id) nameById.set(tk.id, tk.name || "");
+          const taskById = new Map<string, any>();
+          const orderById = new Map<string, number>();
+          tasksArr.forEach((tk, idx) => {
+            if (tk?.id) {
+              taskById.set(tk.id, tk);
+              orderById.set(tk.id, typeof tk.orderIndex === "number" ? tk.orderIndex : idx);
+            }
           });
 
-          tasksArr.forEach((tk) => {
+          const buildParentMeta = (parentId?: string | null): MyWorkMaintenanceParentMeta | undefined => {
+            if (!parentId) return undefined;
+            const ptk = taskById.get(parentId);
+            if (!ptk) return undefined;
+            const pAssignees: string[] = Array.isArray(ptk.assignees)
+              ? ptk.assignees.map((s: any) => String(s || "").trim()).filter(Boolean)
+              : typeof ptk.assignees === "string" && ptk.assignees.trim()
+              ? ptk.assignees.split(/[,;/]+/).map((s: string) => s.trim()).filter(Boolean)
+              : [];
+            const pMeta = pAssignees.length > 0 ? resolveAssigneeMeta(pAssignees) : null;
+            const pProg = normalizeMaintProgress(ptk);
+            const pCompleted = normalizeTaskStatusFlag(ptk.status, pProg);
+            const pStartObj = parseDateSafe(ptk.startDate || cycleMeta?.[cKey]?.startDate);
+            const pDueObj = parseDateSafe(ptk.endDate || cycleMeta?.[cKey]?.endDate);
+            const pStatusStr =
+              ptk.status ||
+              (pCompleted ? "Hoàn thành" : pProg > 0 ? "Đang thực hiện" : "Chưa thực hiện");
+            const pAlert = computeDueTaskAlert(
+              pCompleted,
+              pStartObj,
+              pDueObj,
+              pStatusStr,
+              pProg,
+              ptk.updatedAt,
+              nowMs
+            );
+            return {
+              taskId: ptk.id,
+              title: ptk.name || "(Chưa đặt tên task)",
+              assignees: pAssignees,
+              assigneeDisplay: pMeta?.assigneeDisplay || "—",
+              startDate: ptk.startDate || cycleMeta?.[cKey]?.startDate || "",
+              endDate: ptk.endDate || cycleMeta?.[cKey]?.endDate || "",
+              status: pStatusStr,
+              progress: pProg,
+              notes: ptk.notes || "",
+              updatedAt: ptk.updatedAt || undefined,
+              isCompleted: pCompleted,
+              isOverdue: pAlert.isOverdue,
+              alertLevel: pAlert.alertLevel,
+              overdueHours: pAlert.overdueHours,
+              orderIndex: orderById.get(ptk.id),
+            };
+          };
+
+          tasksArr.forEach((tk, idx) => {
             if (!tk) return;
             const assigneesArr: string[] = Array.isArray(tk.assignees)
               ? tk.assignees.map((s: any) => String(s || "").trim()).filter(Boolean)
@@ -1398,6 +1519,7 @@ export async function fetchTeamWorkBundle(
               tk.updatedAt,
               nowMs
             );
+            const parentMeta = buildParentMeta(tk.parentId);
 
             maintenanceTasks.push({
               key: `mt-${row.id}-c${cKey}-${tk.id}`,
@@ -1410,7 +1532,10 @@ export async function fetchTeamWorkBundle(
               taskListName: tl.name,
               isPlanLevel: false,
               taskId: tk.id,
-              parentTaskName: tk.parentId ? nameById.get(tk.parentId) : undefined,
+              parentTaskId: tk.parentId || undefined,
+              parentTaskName: parentMeta?.title,
+              parentTask: parentMeta,
+              orderIndex: typeof tk.orderIndex === "number" ? tk.orderIndex : idx,
               title: tk.name || "(Chưa đặt tên task)",
               assignees: assigneesArr,
               startDate: tk.startDate || cycleMeta?.[cKey]?.startDate || "",
