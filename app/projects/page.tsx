@@ -63,10 +63,12 @@ import {
 const PROJECT_DEFAULT_COL_ORDER = [
   "code",
   "name",
+  "customer_short",
   "customer",
   "contract_opp",
   "manager",
-  "timeline",
+  "start_date",
+  "end_date",
   "progress",
   "stage",
   "status"
@@ -77,28 +79,35 @@ type ProjectColKey = (typeof PROJECT_DEFAULT_COL_ORDER)[number];
 const PROJECT_COL_LABELS: Record<ProjectColKey, string> = {
   code: "Mã DA",
   name: "Tên dự án",
+  customer_short: "Tên KH viết tắt",
   customer: "Khách hàng",
   contract_opp: "Hợp đồng / Cơ hội",
   manager: "Chủ nhiệm (PM)",
-  timeline: "Thời gian",
+  start_date: "Thời gian bắt đầu",
+  end_date: "Thời gian kết thúc",
   progress: "Tiến độ",
   stage: "Giai đoạn",
   status: "Trạng thái"
 };
 
 const PROJECT_DEFAULT_COL_WIDTHS: Record<string, number> = {
-  select: 44,
-  code: 135,
-  name: 260,
-  customer: 230,
-  contract_opp: 205,
-  manager: 155,
-  timeline: 175,
-  progress: 140,
-  stage: 125,
-  status: 135,
-  actions: 92
+  select: 40,
+  code: 120,
+  name: 240,
+  customer_short: 120,
+  customer: 210,
+  contract_opp: 185,
+  manager: 135,
+  start_date: 125,
+  end_date: 125,
+  progress: 120,
+  stage: 110,
+  status: 125,
+  actions: 82
 };
+
+const PROJECTS_COL_WIDTHS_KEY = "jpt_projects_col_widths_v2";
+const PROJECTS_COL_ORDER_KEY = "jpt_projects_col_order_v2";
 
 export default function ProjectsPage() {
   const router = useRouter();
@@ -138,14 +147,18 @@ export default function ProjectsPage() {
   // Load saved table layout preferences
   useEffect(() => {
     try {
-      const savedWidths = localStorage.getItem("jpt_projects_col_widths_v1");
+      const savedWidths = localStorage.getItem(PROJECTS_COL_WIDTHS_KEY);
       if (savedWidths) {
         setColWidths((prev) => ({ ...prev, ...JSON.parse(savedWidths) }));
       }
-      const savedOrder = localStorage.getItem("jpt_projects_col_order_v1");
+      const savedOrder = localStorage.getItem(PROJECTS_COL_ORDER_KEY);
       if (savedOrder) {
         const parsed: ProjectColKey[] = JSON.parse(savedOrder);
-        if (Array.isArray(parsed) && parsed.length === PROJECT_DEFAULT_COL_ORDER.length) {
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === PROJECT_DEFAULT_COL_ORDER.length &&
+          PROJECT_DEFAULT_COL_ORDER.every((k) => parsed.includes(k))
+        ) {
           setColumnOrder(parsed);
         }
       }
@@ -168,7 +181,7 @@ export default function ProjectsPage() {
       setColWidths((prev) => {
         const updated = { ...prev, [resizingRef.current!.colKey]: nextWidth };
         try {
-          localStorage.setItem("jpt_projects_col_widths_v1", JSON.stringify(updated));
+          localStorage.setItem(PROJECTS_COL_WIDTHS_KEY, JSON.stringify(updated));
         } catch {}
         return updated;
       });
@@ -212,7 +225,7 @@ export default function ProjectsPage() {
       next.splice(fromIdx, 1);
       next.splice(toIdx, 0, draggedColKey);
       try {
-        localStorage.setItem("jpt_projects_col_order_v1", JSON.stringify(next));
+        localStorage.setItem(PROJECTS_COL_ORDER_KEY, JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -226,8 +239,8 @@ export default function ProjectsPage() {
     setLockedColKey("name");
     setSelectedColKey(null);
     try {
-      localStorage.removeItem("jpt_projects_col_widths_v1");
-      localStorage.removeItem("jpt_projects_col_order_v1");
+      localStorage.removeItem(PROJECTS_COL_WIDTHS_KEY);
+      localStorage.removeItem(PROJECTS_COL_ORDER_KEY);
     } catch {}
   };
 
@@ -471,15 +484,53 @@ export default function ProjectsPage() {
     await refreshProjects();
   };
 
+  // Resolve customer short name (code) from loaded customers list
+  const getCustomerShortName = (project: Project): string => {
+    if (project.customerId) {
+      const byId = customers.find((c) => c.id === project.customerId);
+      if (byId?.code) return byId.code;
+    }
+    const rawName = (project.customer || "").trim().toLowerCase();
+    if (rawName) {
+      const exact = customers.find(
+        (c) =>
+          (c.name || "").trim().toLowerCase() === rawName ||
+          (c.code || "").trim().toLowerCase() === rawName ||
+          (c.ten_tieng_anh || "").trim().toLowerCase() === rawName
+      );
+      if (exact?.code) return exact.code;
+    }
+    return "";
+  };
+
+  const isProjectOverdue = (project: Project): boolean => {
+    if (!project.endDate) return false;
+    if (
+      project.status === "Hoàn thành" ||
+      project.status === "Completed" ||
+      project.status === "Hủy bỏ"
+    ) {
+      return false;
+    }
+    const end = new Date(project.endDate);
+    if (isNaN(end.getTime())) return false;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    end.setHours(0, 0, 0, 0);
+    return end < today;
+  };
+
   // Filter projects by activeTab and search/status filters
   const filteredProjects = projects.filter(project => {
     const projType = project.projectType || 'professional';
     if (projType !== activeTab) return false;
 
     const query = searchQuery.toLowerCase();
+    const customerShort = getCustomerShortName(project);
     const matchesSearch =
       project.name.toLowerCase().includes(query) ||
       project.code.toLowerCase().includes(query) ||
+      customerShort.toLowerCase().includes(query) ||
       (project.customer || "").toLowerCase().includes(query) ||
       (project.contractNo || "").toLowerCase().includes(query) ||
       (project.opportunityCode || "").toLowerCase().includes(query);
@@ -564,6 +615,26 @@ export default function ProjectsPage() {
           </td>
         );
 
+      case "customer_short": {
+        const shortName = getCustomerShortName(project);
+        return (
+          <td
+            key="customer_short"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap truncate text-sm border-b border-slate-200 ${stickyClass}`}
+            title={shortName ? `${shortName} — ${project.customer || ""}` : project.customer || ""}
+          >
+            {shortName ? (
+              <span className="inline-block px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 font-semibold text-xs border border-teal-200/80 tracking-tight">
+                {shortName}
+              </span>
+            ) : (
+              <span className="text-slate-400">—</span>
+            )}
+          </td>
+        );
+      }
+
       case "customer":
         return (
           <td
@@ -612,16 +683,32 @@ export default function ProjectsPage() {
           </td>
         );
 
-      case "timeline":
+      case "start_date":
         return (
           <td
-            key="timeline"
+            key="start_date"
             style={stickyStyle}
             className={`px-3 py-2 whitespace-nowrap text-xs text-slate-600 font-normal border-b border-slate-200 ${stickyClass}`}
           >
-            {formatDate(project.startDate)} - {formatDate(project.endDate)}
+            {formatDate(project.startDate)}
           </td>
         );
+
+      case "end_date": {
+        const overdue = isProjectOverdue(project);
+        return (
+          <td
+            key="end_date"
+            style={stickyStyle}
+            className={`px-3 py-2 whitespace-nowrap text-xs border-b border-slate-200 ${
+              overdue ? "text-rose-600 font-semibold" : "text-slate-600 font-normal"
+            } ${stickyClass}`}
+            title={overdue ? "Đã quá thời gian kết thúc dự án" : undefined}
+          >
+            {formatDate(project.endDate)}
+          </td>
+        );
+      }
 
       case "progress":
         return (
@@ -798,133 +885,132 @@ return (
       activeTab={activeTab}
       setActiveTab={(id: any) => setActiveTab(id as ProjectType)}
       hideExtraActions={true}
+      className="mb-2.5"
     />
 
-    {/* Stats Cards Row */}
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Tổng dự án</span>
-          <FolderOpen size={16} className="text-blue-500" />
+    {/* Compact Stats Cards Row */}
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-2.5">
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <FolderOpen size={14} className="text-blue-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-tight truncate">Tổng dự án</span>
         </div>
-        <div className="text-2xl font-bold text-slate-800 mt-2">{stats.total}</div>
+        <span className="text-base font-bold text-slate-800 leading-none shrink-0">{stats.total}</span>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-blue-600 uppercase tracking-wider">Đang chạy</span>
-          <TrendingUp size={16} className="text-blue-500" />
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <TrendingUp size={14} className="text-blue-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-blue-600 uppercase tracking-tight truncate">Đang chạy</span>
         </div>
-        <div className="text-2xl font-bold text-blue-600 mt-2">{stats.active}</div>
+        <span className="text-base font-bold text-blue-600 leading-none shrink-0">{stats.active}</span>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Kế hoạch</span>
-          <Clock size={16} className="text-slate-400" />
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Clock size={14} className="text-slate-400 shrink-0" />
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-tight truncate">Kế hoạch</span>
         </div>
-        <div className="text-2xl font-bold text-slate-700 mt-2">{stats.planning}</div>
+        <span className="text-base font-bold text-slate-700 leading-none shrink-0">{stats.planning}</span>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">Hoàn thành</span>
-          <CheckCircle2 size={16} className="text-emerald-500" />
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <CheckCircle2 size={14} className="text-emerald-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-emerald-600 uppercase tracking-tight truncate">Hoàn thành</span>
         </div>
-        <div className="text-2xl font-bold text-emerald-600 mt-2">{stats.completed}</div>
+        <span className="text-base font-bold text-emerald-600 leading-none shrink-0">{stats.completed}</span>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-rose-600 uppercase tracking-wider">Trễ hạn</span>
-          <AlertTriangle size={16} className="text-rose-500" />
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <AlertTriangle size={14} className="text-rose-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-rose-600 uppercase tracking-tight truncate">Trễ hạn</span>
         </div>
-        <div className="text-2xl font-bold text-rose-600 mt-2">{stats.delayed}</div>
+        <span className="text-base font-bold text-rose-600 leading-none shrink-0">{stats.delayed}</span>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-indigo-600 uppercase tracking-wider">Tổng ngân sách</span>
-          <DollarSign size={16} className="text-indigo-500" />
+      <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <DollarSign size={14} className="text-indigo-500 shrink-0" />
+          <span className="text-[11px] font-semibold text-indigo-600 uppercase tracking-tight truncate">Ngân sách</span>
         </div>
-        <div className="text-sm font-bold text-indigo-600 mt-3 truncate font-mono" title={`${stats.totalBudget.toLocaleString('vi-VN')} đ`}>
+        <span className="text-xs font-bold text-indigo-600 truncate font-mono leading-none shrink-0" title={`${stats.totalBudget.toLocaleString('vi-VN')} đ`}>
           {stats.totalBudget >= 1000000000
-            ? `${(stats.totalBudget / 1000000000).toFixed(1)} tỷ đ`
+            ? `${(stats.totalBudget / 1000000000).toFixed(1)} tỷ`
             : stats.totalBudget >= 1000000
-              ? `${(stats.totalBudget / 1000000).toFixed(0)} tr đ`
+              ? `${(stats.totalBudget / 1000000).toFixed(0)} tr`
               : `${stats.totalBudget.toLocaleString('vi-VN')} đ`}
-        </div>
+        </span>
       </div>
     </div>
 
-    {/* Action Toolbar */}
-    <div className="bg-white p-4 rounded-2xl border border-slate-200/60 shadow-xs mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    {/* Compact Action Toolbar */}
+    <div className="bg-white px-3 py-2 rounded-xl border border-slate-200/70 shadow-2xs mb-2.5 flex flex-wrap items-center justify-between gap-2">
       {/* Search & Filter */}
-      <div className="flex flex-wrap items-center gap-3 flex-1">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+      <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+        <div className="relative flex-1 min-w-[200px] max-w-md">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
           <input
             type="text"
-            placeholder={`Tìm ${getProjectTypeLabel(activeTab)} theo tên, mã, khách hàng, HĐ, cơ hội...`}
+            placeholder={`Tìm ${getProjectTypeLabel(activeTab)} theo tên, mã, KH viết tắt, khách hàng, HĐ...`}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
+            className="w-full pl-8 pr-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white font-medium text-slate-700"
-          >
-            <option value="All">Tất cả trạng thái</option>
-            <option value="Chuẩn bị">Chuẩn bị</option>
-            <option value="Đang triển khai">Đang triển khai</option>
-            <option value="Tạm dừng">Tạm dừng</option>
-            <option value="Hủy bỏ">Hủy bỏ</option>
-            <option value="Hoàn thành">Hoàn thành</option>
-          </select>
-        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white font-medium text-slate-700"
+        >
+          <option value="All">Tất cả trạng thái</option>
+          <option value="Chuẩn bị">Chuẩn bị</option>
+          <option value="Đang triển khai">Đang triển khai</option>
+          <option value="Tạm dừng">Tạm dừng</option>
+          <option value="Hủy bỏ">Hủy bỏ</option>
+          <option value="Hoàn thành">Hoàn thành</option>
+        </select>
       </div>
 
       {/* View Switcher and Add Button */}
-      <div className="flex items-center gap-3">
-        <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200/60">
+      <div className="flex items-center gap-2">
+        <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/60">
           <button
             onClick={() => setViewMode("grid")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${viewMode === "grid"
-              ? "bg-white text-slate-800 shadow-sm"
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer flex items-center gap-1 ${viewMode === "grid"
+              ? "bg-white text-slate-800 shadow-xs"
               : "text-slate-500 hover:text-slate-800 hover:bg-white/50"
               }`}
           >
-            <LayoutGrid size={14} />
+            <LayoutGrid size={13} />
             <span>Thẻ</span>
           </button>
           <button
             onClick={() => setViewMode("table")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${viewMode === "table"
-              ? "bg-white text-slate-800 shadow-sm"
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer flex items-center gap-1 ${viewMode === "table"
+              ? "bg-white text-slate-800 shadow-xs"
               : "text-slate-500 hover:text-slate-800 hover:bg-white/50"
               }`}
           >
-            <List size={14} />
+            <List size={13} />
             <span>Bảng</span>
           </button>
         </div>
 
         {/* Automatic Cloud Sync Status Indicator */}
-        <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 bg-emerald-50/90 border border-emerald-200/80 rounded-xl text-xs font-semibold text-emerald-700 shadow-2xs">
-          <Cloud size={15} className="text-emerald-600" />
-          <span>Tự động đồng bộ Cloud</span>
+        <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-50/90 border border-emerald-200/80 rounded-lg text-[11px] font-semibold text-emerald-700">
+          <Cloud size={13} className="text-emerald-600" />
+          <span>Đồng bộ Cloud</span>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
         </div>
 
         <button
           onClick={handleOpenCreateModal}
-          className="flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium text-sm transition shadow-sm hover:shadow-md cursor-pointer shrink-0"
+          className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-xs transition shadow-xs hover:shadow-sm cursor-pointer shrink-0"
         >
-          <Plus size={16} />
+          <Plus size={14} />
           <span>Thêm Dự Án Mới</span>
         </button>
       </div>
@@ -945,144 +1031,157 @@ return (
         </button>
       </div>
     ) : viewMode === "grid" ? (
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredProjects.map((project) => (
-          <Link
-            key={project.id}
-            href={`/projects/${project.id}`}
-            className="group bg-white rounded-2xl border border-slate-200/60 shadow-sm hover:shadow-lg hover:border-blue-300 transition duration-300 flex flex-col justify-between overflow-hidden"
-          >
-            <div className="p-6">
-              {/* Badge and Code */}
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-mono font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
-                    {project.code}
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-500 bg-slate-50 border border-slate-100 px-1.5 py-0.5 rounded">
-                    {getProjectTypeLabel(project.projectType)}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                  {project.stage && (
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getStageBadgeClass(project.stage)}`}>
-                      {project.stage}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+        {filteredProjects.map((project) => {
+          const customerShort = getCustomerShortName(project);
+          const overdue = isProjectOverdue(project);
+          return (
+            <Link
+              key={project.id}
+              href={`/projects/${project.id}`}
+              className="group bg-white rounded-xl border border-slate-200/70 shadow-2xs hover:shadow-md hover:border-blue-300 transition duration-200 flex flex-col justify-between overflow-hidden"
+            >
+              <div className="p-3.5">
+                {/* Badge and Code */}
+                <div className="flex items-center justify-between gap-1.5 mb-2">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-[11px] font-mono font-bold text-purple-700 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded truncate">
+                      {project.code}
                     </span>
+                    {customerShort && (
+                      <span className="text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200/80 px-1.5 py-0.5 rounded truncate">
+                        {customerShort}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {project.stage && (
+                      <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${getStageBadgeClass(project.stage)}`}>
+                        {project.stage}
+                      </span>
+                    )}
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${getStatusBadgeClass(project.status)}`}>
+                      {getStatusLabel(project.status)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Project Title */}
+                <h3 className="text-sm font-bold text-slate-800 group-hover:text-blue-600 transition line-clamp-1 mb-1" title={project.name}>
+                  {project.name}
+                </h3>
+
+                {/* Description */}
+                <p className="text-xs text-slate-500 line-clamp-1 mb-2.5">
+                  {project.description || "Dự án triển khai dịch vụ hệ thống CNTT."}
+                </p>
+
+                {/* Meta details */}
+                <div className="space-y-1.5 border-t border-slate-100 pt-2.5 mb-2.5">
+                  {/* Customer */}
+                  <div className="flex items-center gap-1.5 text-[11.5px] text-slate-600">
+                    <Building2 size={12} className="text-slate-400 shrink-0" />
+                    <span className="font-medium text-slate-700 truncate" title={project.customer || ""}>
+                      {project.customer || "Chưa chọn khách hàng"}
+                    </span>
+                  </div>
+                  {/* Contract */}
+                  {project.contractNo && (
+                    <div className="flex items-center gap-1.5 text-[11.5px] text-slate-600">
+                      <FileText size={12} className="text-indigo-500 shrink-0" />
+                      <span className="text-indigo-700 font-medium truncate">{project.contractNo}</span>
+                    </div>
                   )}
-                  <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${getStatusBadgeClass(project.status)}`}>
-                    {getStatusLabel(project.status)}
+                  {/* Opportunity */}
+                  {project.opportunityCode && (
+                    <div className="flex items-center gap-1.5 text-[11.5px] text-slate-600">
+                      <Target size={12} className="text-amber-500 shrink-0" />
+                      <span className="text-amber-700 font-medium truncate">{project.opportunityCode}</span>
+                    </div>
+                  )}
+                  {/* Manager */}
+                  <div className="flex items-center gap-1.5 text-[11.5px] text-slate-600">
+                    <User size={12} className="text-slate-400 shrink-0" />
+                    <span className="truncate">PM: <span className="font-medium text-slate-700">{project.manager || "Chưa phân công"}</span></span>
+                  </div>
+                  {/* Start & End Date */}
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="flex items-center gap-1 truncate">
+                      <Calendar size={11} className="text-slate-400 shrink-0" />
+                      <span>BĐ: {formatDate(project.startDate)}</span>
+                    </span>
+                    <span className={`shrink-0 ${overdue ? "text-rose-600 font-semibold" : "text-slate-600"}`}>
+                      KT: {formatDate(project.endDate)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Progress bar */}
+                <div>
+                  <div className="flex justify-between items-center text-[11px] font-semibold mb-1">
+                    <span className="text-slate-500">Tiến độ</span>
+                    <span className="text-blue-600">{project.progress || 0}%</span>
+                  </div>
+                  <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className="bg-blue-600 h-full rounded-full transition-all duration-500"
+                      style={{ width: `${project.progress || 0}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Card Footer Statistics */}
+              <div className="bg-slate-50/50 border-t border-slate-100 px-3.5 py-2 flex items-center justify-between text-[11px] text-slate-400">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex items-center gap-1" title="Tác vụ">
+                    <CheckSquare size={12} className="text-slate-400" />
+                    <span>{project.plan?.length || 0}</span>
+                  </span>
+                  <span className="flex items-center gap-1" title="Cột mốc">
+                    <Flag size={12} className="text-slate-400" />
+                    <span>{project.timeline?.length || 0}</span>
+                  </span>
+                  <span className="flex items-center gap-1" title="Tài liệu">
+                    <FileText size={12} className="text-slate-400" />
+                    <span>{project.documents?.length || 0}</span>
+                  </span>
+                  <span className="flex items-center gap-1" title="Nhật ký">
+                    <MessageSquare size={12} className="text-slate-400" />
+                    <span>{project.diary?.length || 0}</span>
                   </span>
                 </div>
-              </div>
 
-              {/* Project Title */}
-              <h3 className="text-lg font-bold text-slate-800 group-hover:text-blue-600 transition line-clamp-1 mb-2">
-                {project.name}
-              </h3>
-
-              {/* Description */}
-              <p className="text-sm text-slate-500 line-clamp-2 mb-4 h-10">
-                {project.description || "Dự án triển khai dịch vụ hệ thống công nghệ thông tin."}
-              </p>
-
-              {/* Meta details */}
-              <div className="space-y-2.5 border-t border-slate-100 pt-4 mb-4">
-                {/* Customer */}
-                <div className="flex items-center gap-2 text-xs text-slate-600">
-                  <Building2 size={14} className="text-slate-400 shrink-0" />
-                  <span className="font-semibold text-slate-700 truncate">{project.customer || "Chưa chọn khách hàng"}</span>
-                </div>
-                {/* Contract */}
-                {project.contractNo && (
-                  <div className="flex items-center gap-2 text-xs text-slate-600">
-                    <FileText size={14} className="text-indigo-500 shrink-0" />
-                    <span className="text-slate-600">Hợp đồng: <span className="font-medium text-indigo-700">{project.contractNo}</span></span>
-                  </div>
-                )}
-                {/* Opportunity */}
-                {project.opportunityCode && (
-                  <div className="flex items-center gap-2 text-xs text-slate-600">
-                    <Target size={14} className="text-amber-500 shrink-0" />
-                    <span className="text-slate-600">Cơ hội: <span className="font-medium text-amber-700">{project.opportunityCode}</span></span>
-                  </div>
-                )}
-                {/* Manager */}
-                <div className="flex items-center gap-2 text-xs text-slate-600">
-                  <User size={14} className="text-slate-400 shrink-0" />
-                  <span>PM: <span className="font-medium text-slate-700">{project.manager || "Chưa phân công"}</span></span>
-                </div>
-                {/* Date range */}
-                <div className="flex items-center gap-2 text-xs text-slate-600">
-                  <Calendar size={14} className="text-slate-400 shrink-0" />
-                  <span>{formatDate(project.startDate)} - {formatDate(project.endDate)}</span>
+                <div className="flex items-center gap-1.5">
+                  {canDeleteProject && (
+                    <button
+                      onClick={(e) => handleDelete(project.id, e)}
+                      className="p-1 hover:text-red-500 hover:bg-red-50 rounded transition duration-150 cursor-pointer"
+                      title="Xóa dự án"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                  <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform text-slate-400 group-hover:text-blue-500" />
                 </div>
               </div>
-
-              {/* Progress bar */}
-              <div>
-                <div className="flex justify-between items-center text-xs font-semibold mb-1">
-                  <span className="text-slate-500">Tiến độ</span>
-                  <span className="text-blue-600">{project.progress || 0}%</span>
-                </div>
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div
-                    className="bg-blue-600 h-full rounded-full transition-all duration-500"
-                    style={{ width: `${project.progress || 0}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Card Footer Statistics */}
-            <div className="bg-slate-50/50 border-t border-slate-100 px-6 py-3 flex items-center justify-between text-xs text-slate-400">
-              <div className="flex items-center gap-3">
-                <span className="flex items-center gap-1" title="Tác vụ">
-                  <CheckSquare size={13} className="text-slate-400" />
-                  <span>{project.plan?.length || 0}</span>
-                </span>
-                <span className="flex items-center gap-1" title="Cột mốc">
-                  <Flag size={13} className="text-slate-400" />
-                  <span>{project.timeline?.length || 0}</span>
-                </span>
-                <span className="flex items-center gap-1" title="Tài liệu">
-                  <FileText size={13} className="text-slate-400" />
-                  <span>{project.documents?.length || 0}</span>
-                </span>
-                <span className="flex items-center gap-1" title="Nhật ký">
-                  <MessageSquare size={13} className="text-slate-400" />
-                  <span>{project.diary?.length || 0}</span>
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {canDeleteProject && (
-                  <button
-                    onClick={(e) => handleDelete(project.id, e)}
-                    className="p-1 hover:text-red-500 hover:bg-red-50 rounded transition duration-150 cursor-pointer"
-                    title="Xóa dự án"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
-                <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform text-slate-400 group-hover:text-blue-500" />
-              </div>
-            </div>
-          </Link>
-        ))}
+            </Link>
+          );
+        })}
       </div>
     ) : (
-      <div className="space-y-2.5">
+      <div className="space-y-1.5">
         {/* Table Control Strip (matching Ticket Management Table) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {canDeleteProject && selectedRowIds.length > 0 && (
               <button
                 type="button"
                 onClick={handleBulkDelete}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer shadow-2xs"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer"
               >
-                <Trash2 size={13} />
+                <Trash2 size={12} />
                 <span>Xóa đã chọn ({selectedRowIds.length})</span>
               </button>
             )}
@@ -1097,9 +1196,9 @@ return (
                     setLockedColKey(selectedColKey);
                   }
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer border ${
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer border ${
                   lockedColKey === selectedColKey
-                    ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-amber-200"
+                    ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600"
                     : "bg-white hover:bg-slate-50 text-slate-700 border-slate-200 hover:border-teal-500"
                 }`}
                 title={
@@ -1110,12 +1209,12 @@ return (
               >
                 {lockedColKey === selectedColKey ? (
                   <>
-                    <Unlock size={13} className="shrink-0 text-white" />
+                    <Unlock size={12} className="shrink-0 text-white" />
                     <span>Mở khóa ({PROJECT_COL_LABELS[selectedColKey]})</span>
                   </>
                 ) : (
                   <>
-                    <Lock size={13} className="shrink-0 text-teal-600" />
+                    <Lock size={12} className="shrink-0 text-teal-600" />
                     <span>Khóa cột: <b>{PROJECT_COL_LABELS[selectedColKey]}</b></span>
                   </>
                 )}
@@ -1125,10 +1224,10 @@ return (
             <button
               type="button"
               onClick={handleResetColumns}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition cursor-pointer"
               title="Khôi phục thứ tự và độ rộng cột mặc định"
             >
-              <RotateCcw size={12} />
+              <RotateCcw size={11} />
               <span>Đặt lại cột</span>
             </button>
           </div>
@@ -1140,7 +1239,7 @@ return (
 
         {/* Ticket-Style Table Card with Vertical & Horizontal Grid Borders */}
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-          <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-240px)] min-h-[300px]">
+          <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-250px)] min-h-[360px]">
             <table className="w-full text-sm text-left border-collapse font-normal table-fixed">
               <thead className="sticky top-0 z-20">
                 <tr className="bg-slate-50 divide-x divide-slate-200">
@@ -1330,7 +1429,7 @@ return (
           </div>
 
           {/* Pagination Bar (matching Ticket Management Table) */}
-          <div className="flex items-center justify-between border-t border-slate-100 bg-white px-6 py-3 rounded-b-xl">
+          <div className="flex items-center justify-between border-t border-slate-100 bg-white px-4 py-2 rounded-b-xl">
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <span>Hiển thị</span>
               <select
