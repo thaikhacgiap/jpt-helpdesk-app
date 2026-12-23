@@ -602,10 +602,11 @@ function UsersPageContent() {
         title="Quản Lý Hệ Thống" 
         description="Quản trị tài khoản người dùng, phân quyền vai trò và thiết lập quyền truy cập chức năng của từng nhóm." 
         navTabs={currentUser?.role === "Admin" ? SYSTEM_NAV_TABS : SYSTEM_NAV_TABS.filter(t => t.href !== "/settings")}
+        className={activeSubTab === "groups" ? "mb-2" : undefined}
       />
 
       {/* Sub Tabs: Người dùng, Phân quyền nhóm & Tình trạng truy cập */}
-      <div className="flex border-b border-slate-200 mb-6 gap-2">
+      <div className={`flex border-b border-slate-200 gap-2 ${activeSubTab === "groups" ? "mb-2.5" : "mb-6"}`}>
         <button
           type="button"
           onClick={() => setActiveSubTab("users")}

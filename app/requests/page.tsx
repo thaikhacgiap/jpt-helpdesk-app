@@ -25,6 +25,12 @@ import { fetchProjects, Project } from "@/lib/project-operations";
 import AttachmentUploader from "@/components/common/attachment-uploader";
 import { AttachedFile } from "@/lib/storage-service";
 import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
+import {
+  canCreateCustomerRequestRole,
+  canCreateServiceRequestRole,
+  canCreateTaskRequestRole,
+  canCreateTicketRole,
+} from "@/lib/permission-matrix";
 import { supabase } from "@/lib/supabase";
 import { invalidateCache } from "@/lib/cache";
 import { 
@@ -192,6 +198,10 @@ export default function RequestsPage() {
   // Modal States
   const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
   const canDeleteRequest = canDeleteResource(currentUserRole, "request");
+  const canCreateTicket = canCreateTicketRole(currentUserRole);
+  const canCreateSR = canCreateServiceRequestRole(currentUserRole);
+  const canCreateCR = canCreateCustomerRequestRole(currentUserRole);
+  const canCreateTR = canCreateTaskRequestRole(currentUserRole);
 
   // Bottom split panes visibility ("Đang xử lý" & "Đã xử lý xong")
   const [showInProgressPane, setShowInProgressPane] = useState(true);
@@ -596,6 +606,10 @@ export default function RequestsPage() {
 
   const handleCustomerCreateOpen = () => {
     const currentUser = getCurrentUser();
+    if (!canCreateCustomerRequestRole(currentUser?.role)) {
+      alert("Tài khoản Kỹ thuật không có quyền tạo yêu cầu hộ khách hàng, chỉ được tạo Task Request (TR).");
+      return;
+    }
     const matchedStaff = staffList.find(s => s.ten_nhan_su === currentUser?.name || s.email === currentUser?.email);
     const defaultAssigned = matchedStaff?.ten_nhan_su || currentUser?.name || "";
 
@@ -892,6 +906,14 @@ export default function RequestsPage() {
   };
 
   const handleCreateOpen = (defaultType?: RequestTask["type"]) => {
+    const curUser = getCurrentUser();
+    const isTaskReq =
+      defaultType === "Yêu cầu công việc" ||
+      (!defaultType && activeTab === "task");
+    if (!isTaskReq && !canCreateServiceRequestRole(curUser?.role)) {
+      alert("Tài khoản Kỹ thuật không được tạo mới Yêu cầu dịch vụ (SR), chỉ được tạo Yêu cầu công việc (TR).");
+      return;
+    }
     setEditingRequest(null);
     const nowLocal = getLocalDateTimeString();
     const currentUser = getCurrentUser();
@@ -1778,14 +1800,18 @@ export default function RequestsPage() {
                       >
                         <div className="flex items-center justify-center gap-1.5">
                           {!hasLinkedTicket ? (
-                            <button
-                              onClick={() => handleCustomerReceiveAndCreate(t)}
-                              className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-normal transition shadow-xs cursor-pointer whitespace-nowrap"
-                              title="Tiếp nhận yêu cầu và tạo Ticket xử lý"
-                            >
-                              <Plus size={10} />
-                              <span>Tiếp nhận & Tạo ticket</span>
-                            </button>
+                            canCreateTicket ? (
+                              <button
+                                onClick={() => handleCustomerReceiveAndCreate(t)}
+                                className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-normal transition shadow-xs cursor-pointer whitespace-nowrap"
+                                title="Tiếp nhận yêu cầu và tạo Ticket xử lý"
+                              >
+                                <Plus size={10} />
+                                <span>Tiếp nhận & Tạo ticket</span>
+                              </button>
+                            ) : (
+                              <span className="text-slate-400 text-xs italic">Chờ điều phối</span>
+                            )
                           ) : (
                             <span className="text-slate-400 text-xs italic">Đã liên kết</span>
                           )}
@@ -2347,29 +2373,35 @@ export default function RequestsPage() {
           {/* Create Button in Filter Bar */}
           <div>
             {activeTab === "customer" ? (
-              <button
-                onClick={handleCustomerCreateOpen}
-                className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
-              >
-                <Plus size={14} />
-                <span>Create Request</span>
-              </button>
+              canCreateCR && (
+                <button
+                  onClick={handleCustomerCreateOpen}
+                  className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
+                >
+                  <Plus size={14} />
+                  <span>Create Request</span>
+                </button>
+              )
             ) : activeTab === "service" ? (
-              <button
-                onClick={() => handleCreateOpen("Triển khai dịch vụ")}
-                className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
-              >
-                <Plus size={14} />
-                <span>Create Request</span>
-              </button>
+              canCreateSR && (
+                <button
+                  onClick={() => handleCreateOpen("Triển khai dịch vụ")}
+                  className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
+                >
+                  <Plus size={14} />
+                  <span>Create Request</span>
+                </button>
+              )
             ) : (
-              <button
-                onClick={() => handleCreateOpen("Yêu cầu công việc")}
-                className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
-              >
-                <Plus size={14} />
-                <span>Create Request</span>
-              </button>
+              canCreateTR && (
+                <button
+                  onClick={() => handleCreateOpen("Yêu cầu công việc")}
+                  className="h-9 px-4 rounded-xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-600 hover:to-cyan-600 border border-teal-400/40 text-white text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_2px_8px_rgba(20,184,166,0.2)] cursor-pointer whitespace-nowrap animate-fade-in"
+                >
+                  <Plus size={14} />
+                  <span>Create Request</span>
+                </button>
+              )
             )}
           </div>
         </div>
@@ -3580,15 +3612,17 @@ export default function RequestsPage() {
                   {/* Nút Tiếp nhận & Tạo Ticket trong Form */}
                   {editingCustomerTicket && (
                     !getRequestLinkedData(editingCustomerTicket).linkedCode ? (
-                      <button
-                        type="button"
-                        onClick={handleModalCreateTicket}
-                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer flex items-center gap-1.5 shadow-xs"
-                        title="Tiếp nhận và tạo Ticket kỹ thuật từ yêu cầu này"
-                      >
-                        <Plus size={14} />
-                        <span>Tiếp nhận & Tạo ticket</span>
-                      </button>
+                      canCreateTicket ? (
+                        <button
+                          type="button"
+                          onClick={handleModalCreateTicket}
+                          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold text-xs sm:text-sm transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                          title="Tiếp nhận và tạo Ticket kỹ thuật từ yêu cầu này"
+                        >
+                          <Plus size={14} />
+                          <span>Tiếp nhận & Tạo ticket</span>
+                        </button>
+                      ) : null
                     ) : (
                       <button
                         type="button"

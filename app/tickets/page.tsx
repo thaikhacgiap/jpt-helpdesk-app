@@ -11,6 +11,7 @@ import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import { fetchContracts, Contract } from "@/lib/contract-operations";
 import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import { getCurrentUser, canDeleteResource, fetchAllUserAvatars, UserSession } from "@/lib/auth-operations";
+import { canCreateTicketRole } from "@/lib/permission-matrix";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import ContractSearchSelect from "@/components/common/contract-search-select";
 import {
@@ -738,6 +739,7 @@ export default function TicketsPage() {
   const [userAvatars, setUserAvatars] = useState<Record<string, string>>({});
   const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
   const canDeleteTicket = canDeleteResource(currentUserRole, "ticket");
+  const canCreateTicket = canCreateTicketRole(currentUserRole);
 
   useEffect(() => {
     setCurrentUserRole(getCurrentUser()?.role ?? null);
@@ -2324,14 +2326,16 @@ export default function TicketsPage() {
             Xuất Excel
           </button>
           
-          <button
-            onClick={() => router.push("/tickets/create")}
-            className="h-9 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-500 hover:to-orange-600 border border-amber-300/40 text-slate-950 text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_0_15px_rgba(245,158,11,0.35)] hover:shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer relative overflow-hidden"
-          >
-            <Plus size={14} className="text-slate-950" />
-            <span>Tạo Ticket</span>
-            <span className="absolute top-1 right-1 text-[8px] opacity-80 animate-pulse text-slate-900">✦</span>
-          </button>
+          {canCreateTicket && (
+            <button
+              onClick={() => router.push("/tickets/create")}
+              className="h-9 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-500 hover:to-orange-600 border border-amber-300/40 text-slate-950 text-sm font-semibold flex items-center gap-1.5 transition shadow-[0_0_15px_rgba(245,158,11,0.35)] hover:shadow-[0_0_20px_rgba(245,158,11,0.5)] cursor-pointer relative overflow-hidden"
+            >
+              <Plus size={14} className="text-slate-950" />
+              <span>Tạo Ticket</span>
+              <span className="absolute top-1 right-1 text-[8px] opacity-80 animate-pulse text-slate-900">✦</span>
+            </button>
+          )}
         </div>
       </div>
 
