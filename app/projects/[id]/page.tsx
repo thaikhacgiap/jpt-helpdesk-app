@@ -2158,6 +2158,8 @@ export default function ProjectDetailPage() {
 
   
   // Inline Plan Table Operations (directly edit without entering edit mode)
+  // Tính số ngày làm việc (Thứ 2 - Thứ 6, trừ Thứ 7 & Chủ Nhật — chuẩn MS Project / NETWORKDAYS)
+  // Nếu khoảng thời gian nằm hoàn toàn vào cuối tuần (cutover T7/CN), trả về số ngày lịch thay vì 0
   const computeDurationDays = (startStr?: string, endStr?: string): number | null => {
     const sNorm = normalizeDateInput(startStr);
     const eNorm = normalizeDateInput(endStr);
@@ -2165,14 +2167,34 @@ export default function ProjectDetailPage() {
     const s = new Date(`${sNorm}T00:00:00`);
     const e = new Date(`${eNorm}T00:00:00`);
     if (isNaN(s.getTime()) || isNaN(e.getTime())) return null;
-    const diff = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
-    return diff >= 1 ? diff : null;
+    if (e.getTime() < s.getTime()) return null;
+
+    let workdays = 0;
+    let calendarDays = 0;
+    const cursor = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+    while (cursor.getTime() <= e.getTime()) {
+      calendarDays++;
+      const dow = cursor.getDay();
+      if (dow !== 0 && dow !== 6) {
+        workdays++;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return workdays > 0 ? workdays : calendarDays;
   };
 
-  const shiftIsoDateByDays = (iso: string, delta: number): string => {
+  const addWorkingDaysIso = (iso: string, workingDaysCount: number, direction: 1 | -1): string => {
     const d = new Date(`${iso}T00:00:00`);
     if (isNaN(d.getTime())) return "";
-    d.setDate(d.getDate() + delta);
+    let remaining = Math.max(1, workingDaysCount) - 1;
+    // Nếu ngày gốc rơi vào T7/CN thì giữ nguyên khi count = 1, còn khi bước tiếp sẽ bỏ qua T7/CN
+    while (remaining > 0) {
+      d.setDate(d.getDate() + direction);
+      const dow = d.getDay();
+      if (dow !== 0 && dow !== 6) {
+        remaining--;
+      }
+    }
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, "0");
     const dd = String(d.getDate()).padStart(2, "0");
@@ -2190,13 +2212,13 @@ export default function ProjectDetailPage() {
     if (!sNorm && !eNorm) return;
 
     if (sNorm) {
-      const nextEnd = shiftIsoDateByDays(sNorm, days - 1);
+      const nextEnd = addWorkingDaysIso(sNorm, days, 1);
       if (nextEnd) {
         if (isTemp) handleTempTaskChange(idx, "endDate", nextEnd);
         else handleInlineTaskFieldChange(idx, "endDate", nextEnd);
       }
     } else if (eNorm) {
-      const nextStart = shiftIsoDateByDays(eNorm, -(days - 1));
+      const nextStart = addWorkingDaysIso(eNorm, days, -1);
       if (nextStart) {
         if (isTemp) handleTempTaskChange(idx, "startDate", nextStart);
         else handleInlineTaskFieldChange(idx, "startDate", nextStart);
@@ -5436,7 +5458,7 @@ export default function ProjectDetailPage() {
                                 return d.isAuto ? (
                                   <span
                                     className={`text-[11px] px-1 tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-700"}`}
-                                    title={days ? `Tổng ${days} ngày (${formatDate(d.startDate)} → ${formatDate(d.endDate)})` : "Chưa có ngày kế hoạch"}
+                                    title={days ? `${days} ngày làm việc (${formatDate(d.startDate)} → ${formatDate(d.endDate)}, trừ T7/CN)` : "Chưa có ngày kế hoạch"}
                                   >
                                     {days !== null ? days : "—"}
                                   </span>
@@ -6013,7 +6035,7 @@ export default function ProjectDetailPage() {
                                     {resolvedDates.isAuto ? (
                                       <span
                                         className={`text-xs tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
-                                        title={durationDays ? `Tổng ${durationDays} ngày (${formatDate(resolvedDates.startDate)} → ${formatDate(resolvedDates.endDate)})` : "Chưa có ngày kế hoạch"}
+                                        title={durationDays ? `${durationDays} ngày làm việc (${formatDate(resolvedDates.startDate)} → ${formatDate(resolvedDates.endDate)}, trừ T7/CN)` : "Chưa có ngày kế hoạch"}
                                       >
                                         {durationDays !== null ? durationDays : "—"}
                                       </span>
@@ -6031,7 +6053,7 @@ export default function ProjectDetailPage() {
                                         placeholder="—"
                                         title={
                                           resolvedDates.startDate || resolvedDates.endDate
-                                            ? `${durationDays ?? "—"} ngày — bấm sửa số ngày để tự tính lại Kết thúc kế hoạch`
+                                            ? `${durationDays ?? "—"} ngày làm việc (trừ T7/CN) — bấm sửa để tự tính Kết thúc kế hoạch`
                                             : "Điền Bắt đầu kế hoạch để tính số ngày"
                                         }
                                         className="w-full px-1 py-0.5 text-center text-xs font-medium tabular-nums text-slate-700 bg-transparent hover:bg-slate-100/70 focus:bg-white focus:ring-1 focus:ring-blue-400 border border-transparent focus:border-blue-400 rounded outline-none transition disabled:cursor-default disabled:hover:bg-transparent disabled:text-slate-400"
