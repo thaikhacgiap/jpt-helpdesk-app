@@ -38,6 +38,7 @@ interface AdminAiConfigState {
   apiKeySource: "env" | "db" | "none";
   maskedKey: string;
   model: string;
+  availableModels: string[];
   allowedAdminEmails: string[];
   adminUsers: Array<{ email: string; name: string }>;
 }
@@ -177,14 +178,15 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
     hasApiKey: false,
     apiKeySource: "none",
     maskedKey: "",
-    model: "gemini-2.5-flash",
+    model: "auto",
+    availableModels: [],
     allowedAdminEmails: [],
     adminUsers: [],
   });
 
   // Settings form state
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [modelInput, setModelInput] = useState("gemini-2.5-flash");
+  const [modelInput, setModelInput] = useState("auto");
   const [enabledInput, setEnabledInput] = useState(true);
   const [allowedEmailsInput, setAllowedEmailsInput] = useState<string[]>([]);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -212,11 +214,12 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
           hasApiKey: Boolean(data.hasApiKey),
           apiKeySource: data.apiKeySource || "none",
           maskedKey: data.maskedKey || "",
-          model: data.model || "gemini-2.5-flash",
+          model: data.model || "auto",
+          availableModels: Array.isArray(data.availableModels) ? data.availableModels : [],
           allowedAdminEmails: Array.isArray(data.allowedAdminEmails) ? data.allowedAdminEmails : [],
           adminUsers: Array.isArray(data.adminUsers) ? data.adminUsers : [],
         });
-        setModelInput(data.model || "gemini-2.5-flash");
+        setModelInput(data.model || "auto");
         setEnabledInput(Boolean(data.enabled));
         setAllowedEmailsInput(Array.isArray(data.allowedAdminEmails) ? data.allowedAdminEmails : []);
       } else {
@@ -397,7 +400,7 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                 </div>
                 <div className="text-[10px] text-white/80 truncate">
                   {config.hasApiKey
-                    ? `Gemini (${config.model}) · Chỉ đọc dữ liệu thật`
+                    ? `Gemini (${config.model === "auto" ? "Tự động chọn model mới" : config.model}) · Chỉ đọc dữ liệu thật`
                     : "Chưa nhập Gemini API Key miễn phí"}
                 </div>
               </div>
@@ -492,9 +495,20 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                       onChange={(e) => setModelInput(e.target.value)}
                       className="w-full h-8 px-2 rounded-lg border border-slate-200 bg-white text-xs font-medium focus:outline-none focus:border-[#1f4fd1]"
                     >
-                      <option value="gemini-2.5-flash">gemini-2.5-flash (Khuyên dùng)</option>
-                      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Nhanh)</option>
+                      <option value="auto">Tự động chọn model mới nhất (Khuyên dùng)</option>
+                      {Array.from(
+                        new Set([
+                          "gemini-3.5-flash-lite",
+                          "gemini-3.5-flash",
+                          "gemini-flash-latest",
+                          ...config.availableModels,
+                          ...(modelInput && modelInput !== "auto" ? [modelInput] : []),
+                        ])
+                      ).map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
                     </select>
                   </div>
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  listAvailableGeminiModels,
   loadServerAiAgentConfig,
   saveServerAiAgentConfig,
   verifyAdminAiAccess,
@@ -25,6 +26,9 @@ export async function GET(req: NextRequest) {
     }
 
     const cfg = await loadServerAiAgentConfig();
+    const availableModels = cfg.geminiApiKey
+      ? await listAvailableGeminiModels(cfg.geminiApiKey)
+      : [];
     return NextResponse.json({
       authorized: true,
       canUseAgent: access.isAllowedUser,
@@ -33,6 +37,7 @@ export async function GET(req: NextRequest) {
       apiKeySource: cfg.apiKeySource,
       maskedKey: maskApiKey(cfg.geminiApiKey),
       model: cfg.model,
+      availableModels,
       allowedAdminEmails: cfg.allowedAdminEmails,
       adminUsers: access.adminUsers,
     });

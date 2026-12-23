@@ -13,7 +13,7 @@ export interface AiAgentConfig {
 export const DEFAULT_AI_AGENT_CONFIG: AiAgentConfig = {
   enabled: true,
   geminiApiKey: "",
-  model: "gemini-2.5-flash",
+  model: "auto",
   allowedAdminEmails: [],
 };
 
@@ -23,10 +23,71 @@ export interface AiChatTurn {
 }
 
 const FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.0-flash",
+  "gemini-3-flash",
+  "gemini-flash-latest",
   "gemini-2.5-flash",
-  "gemini-2.0-flash",
-  "gemini-2.5-flash-lite",
 ];
+
+// Dynamically query Gemini's ListModels API so new API keys always use live supported models
+export async function listAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  if (!apiKey) return [];
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+      { method: "GET" }
+    );
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+
+    const candidates = rawModels
+      .filter((m) => {
+        const name = String(m?.name || "").toLowerCase();
+        const methods: string[] = Array.isArray(m?.supportedGenerationMethods)
+          ? m.supportedGenerationMethods
+          : [];
+        if (!methods.includes("generateContent")) return false;
+        if (!name.includes("gemini")) return false;
+        // Skip image/audio/embedding/tts/robotics specialized models
+        if (
+          name.includes("embedding") ||
+          name.includes("imagen") ||
+          name.includes("veo") ||
+          name.includes("tts") ||
+          name.includes("audio") ||
+          name.includes("robotics") ||
+          name.includes("computer-use") ||
+          name.includes("image")
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((m) => String(m.name).replace(/^models\//i, "").trim())
+      .filter(Boolean);
+
+    // Rank: prefer flash-lite / flash newest versions first, avoid deprecated 1.5/2.0/2.5 if 3.x exists
+    const scoreModel = (name: string): number => {
+      const n = name.toLowerCase();
+      let score = 0;
+      const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/);
+      if (verMatch) score += parseFloat(verMatch[1]) * 100;
+      if (n.includes("flash-lite")) score += 45;
+      else if (n.includes("flash")) score += 40;
+      else if (n.includes("pro")) score += 15;
+      if (n.includes("latest")) score += 25;
+      if (n.includes("preview") || n.includes("exp")) score -= 8;
+      return score;
+    };
+
+    return Array.from(new Set(candidates)).sort((a, b) => scoreModel(b) - scoreModel(a));
+  } catch {
+    return [];
+  }
+}
 
 function normalizeText(raw?: string | null): string {
   return String(raw || "")
@@ -1083,7 +1144,15 @@ export async function runAdminAiAgent(params: {
     parts: [{ text: m.content }],
   }));
 
-  const modelsToTry = Array.from(new Set([config.model, ...FALLBACK_MODELS]));
+  const configuredModel = (config.model || "auto").trim();
+  const initialModels =
+    configuredModel && configuredModel !== "auto"
+      ? Array.from(new Set([configuredModel, ...FALLBACK_MODELS]))
+      : [...FALLBACK_MODELS];
+
+  // Build candidate list; if static models fail, dynamically discover models supported by this API key
+  let modelsToTry = initialModels;
+  let discoveredModelsLoaded = false;
   let activeModel = modelsToTry[0];
   const toolsUsed: string[] = [];
 
@@ -1091,31 +1160,70 @@ export async function runAdminAiAgent(params: {
     let response: { ok: boolean; status: number; data: any } | null = null;
     let lastErrorMessage = "";
 
-    for (const candidateModel of step === 0 ? modelsToTry : [activeModel]) {
-      const attempt = await callGeminiOnce({
-        apiKey: config.geminiApiKey,
-        model: candidateModel,
-        systemInstruction,
-        contents,
-      });
+    const tryModelList = async (candidates: string[]) => {
+      for (const candidateModel of candidates) {
+        const attempt = await callGeminiOnce({
+          apiKey: config.geminiApiKey,
+          model: candidateModel,
+          systemInstruction,
+          contents,
+        });
 
-      if (attempt.ok) {
-        response = attempt;
-        activeModel = candidateModel;
-        break;
-      }
+        if (attempt.ok) {
+          response = attempt;
+          activeModel = candidateModel;
+          return true;
+        }
 
-      const apiMsg = attempt.data?.error?.message || `HTTP ${attempt.status}`;
-      lastErrorMessage = apiMsg;
-      // Only fallback to another model on 404 (not found) or 429 (free-tier rate limit) or 503
-      if (attempt.status === 404 || attempt.status === 429 || attempt.status === 503) {
-        continue;
+        const apiMsg = attempt.data?.error?.message || `HTTP ${attempt.status}`;
+        lastErrorMessage = apiMsg;
+        const msgLower = apiMsg.toLowerCase();
+
+        // Stop immediately on invalid API key
+        if (
+          attempt.status === 401 ||
+          attempt.status === 403 ||
+          msgLower.includes("api key not valid") ||
+          msgLower.includes("api_key_invalid")
+        ) {
+          return false;
+        }
+
+        // Try next model if model is deprecated/unavailable/not found/rate-limited/overloaded
+        if (
+          attempt.status === 400 ||
+          attempt.status === 404 ||
+          attempt.status === 429 ||
+          attempt.status === 503 ||
+          msgLower.includes("no longer available") ||
+          msgLower.includes("not found") ||
+          msgLower.includes("deprecated")
+        ) {
+          continue;
+        }
+        return false;
       }
-      break;
+      return false;
+    };
+
+    const succeeded = await tryModelList(step === 0 ? modelsToTry : [activeModel]);
+
+    // If all static candidates failed on step 0, auto-discover live models from Google's ListModels API
+    if (!succeeded && step === 0 && !discoveredModelsLoaded) {
+      discoveredModelsLoaded = true;
+      const liveModels = await listAvailableGeminiModels(config.geminiApiKey);
+      const unseen = liveModels.filter((m) => !modelsToTry.includes(m));
+      if (unseen.length > 0) {
+        modelsToTry = [...modelsToTry, ...unseen];
+        await tryModelList(unseen);
+      }
     }
 
-    if (!response || !response.ok) {
-      if (lastErrorMessage.toLowerCase().includes("api key") || lastErrorMessage.toLowerCase().includes("invalid")) {
+    if (!response || !(response as { ok: boolean }).ok) {
+      if (
+        lastErrorMessage.toLowerCase().includes("api key") ||
+        lastErrorMessage.toLowerCase().includes("api_key_invalid")
+      ) {
         throw new Error("Gemini API Key không hợp lệ. Vui lòng kiểm tra lại key trong mục Cài đặt AI.");
       }
       if (lastErrorMessage.toLowerCase().includes("quota") || lastErrorMessage.includes("429")) {
@@ -1124,7 +1232,7 @@ export async function runAdminAiAgent(params: {
       throw new Error(`Lỗi kết nối Gemini API: ${lastErrorMessage}`);
     }
 
-    const candidate = response.data?.candidates?.[0];
+    const candidate = (response as { data: any }).data?.candidates?.[0];
     const parts: any[] = candidate?.content?.parts || [];
     const functionCalls = parts.filter((p) => p?.functionCall);
 
