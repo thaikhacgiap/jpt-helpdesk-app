@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "./sidebar";
+import AdminAiAgent from "@/components/ai/admin-ai-agent";
 import { getCurrentUser, hasAccess, UserSession } from "@/lib/auth-operations";
 import { getStorageConfig } from "@/lib/storage-service";
 import { ShieldAlert, ArrowLeft } from "lucide-react";
@@ -84,6 +85,9 @@ export default function MainLayout({
           )}
         </div>
       </main>
+
+      {/* Admin-only Free-Tier AI Agent */}
+      {user?.role === "Admin" && <AdminAiAgent user={user} />}
     </div>
   );
 }
