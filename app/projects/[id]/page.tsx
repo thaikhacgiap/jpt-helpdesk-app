@@ -482,6 +482,68 @@ function InlineStaffCell({
   );
 }
 
+// Inline Duration Days Cell: stops row click/dblclick bubbling and updates live on ▲/▼ spinner clicks
+function InlineDurationCell({
+  value,
+  onChange,
+  title,
+  className,
+}: {
+  value: number | null;
+  onChange: (rawVal: string) => void;
+  title?: string;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string>(value !== null ? String(value) : "");
+  const isFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isFocusedRef.current) {
+      setDraft(value !== null ? String(value) : "");
+    }
+  }, [value]);
+
+  return (
+    <input
+      type="number"
+      min={1}
+      value={draft}
+      onFocus={() => {
+        isFocusedRef.current = true;
+      }}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        const nextVal = e.target.value;
+        setDraft(nextVal);
+        const parsed = parseInt(nextVal, 10);
+        if (!isNaN(parsed) && parsed >= 1) {
+          onChange(String(parsed));
+        }
+      }}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        const parsed = parseInt(draft, 10);
+        if (!isNaN(parsed) && parsed >= 1) {
+          onChange(String(parsed));
+          setDraft(String(parsed));
+        } else {
+          setDraft(value !== null ? String(value) : "");
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      placeholder="—"
+      title={title}
+      className={className}
+    />
+  );
+}
+
 export default function ProjectDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -5732,7 +5794,11 @@ export default function ProjectDetailPage() {
                           <tr 
                             key={task.id || idx} 
                             onClick={(e) => handleSelectPlanRow(e, rowKey, idx, tempPlan)}
-                            onDoubleClick={() => handleOpenTaskDetailModal(task, idx)}
+                            onDoubleClick={(e) => {
+                              const target = e.target as HTMLElement | null;
+                              if (target?.closest("input, select, textarea, button, a")) return;
+                              handleOpenTaskDetailModal(task, idx);
+                            }}
                             onDragOver={(e) => handleDragOver(e, idx)}
                             onDrop={() => handleDrop(idx)}
                             className={`border-b transition group cursor-pointer ${rowBg}`}
@@ -5866,16 +5932,9 @@ export default function ProjectDetailPage() {
                                   );
                                 }
                                 return (
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    defaultValue={days !== null ? String(days) : ""}
-                                    key={`${task.id || idx}-temp-dur-${d.startDate}-${d.endDate}-${planIncludeWeekends}-${planScheduleMode}`}
-                                    onBlur={(e) => handleDurationDaysChange(idx, e.target.value, true)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                                    }}
-                                    placeholder="—"
+                                  <InlineDurationCell
+                                    value={days}
+                                    onChange={(val) => handleDurationDaysChange(idx, val, true)}
                                     title={`Nhập số ngày (${unitHint}) → tự nhảy Kết thúc kế hoạch (nếu trống Bắt đầu sẽ lấy Kết thúc của task trước)`}
                                     className="w-full px-1 py-1 border border-blue-200 rounded-lg text-xs text-center font-semibold tabular-nums bg-blue-50/40 focus:bg-white focus:border-blue-500 text-slate-800 outline-none"
                                   />
@@ -6224,7 +6283,11 @@ export default function ProjectDetailPage() {
                           <tr 
                             key={task.id || idx} 
                             onClick={(e) => handleSelectPlanRow(e, rowKey, idx, currentPlanTasks)}
-                            onDoubleClick={() => handleOpenTaskDetailModal(task, idx)}
+                            onDoubleClick={(e) => {
+                              const target = e.target as HTMLElement | null;
+                              if (target?.closest("input, select, textarea, button, a")) return;
+                              handleOpenTaskDetailModal(task, idx);
+                            }}
                             onDragOver={(e) => isMoveMode && handleMoveModeDragOver(e, idx)}
                             onDrop={(e) => isMoveMode && handleMoveModeDrop(idx)}
                             className={`border-b border-slate-200 transition group cursor-pointer ${rowBg}`}
@@ -6448,16 +6511,9 @@ export default function ProjectDetailPage() {
                                         {durationDays !== null ? durationDays : "—"}
                                       </span>
                                     ) : (
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        defaultValue={durationDays !== null ? String(durationDays) : ""}
-                                        key={`${task.id || idx}-dur-${resolvedDates.startDate}-${resolvedDates.endDate}-${planIncludeWeekends}-${planScheduleMode}`}
-                                        onBlur={(e) => handleDurationDaysChange(idx, e.target.value, false)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                                        }}
-                                        placeholder="—"
+                                      <InlineDurationCell
+                                        value={durationDays}
+                                        onChange={(val) => handleDurationDaysChange(idx, val, false)}
                                         title={`Chế độ Theo số ngày (${planIncludeWeekends ? "gồm T7/CN" : "trừ T7/CN"}) — nhập số ngày để tự nhảy Kết thúc kế hoạch (trống Bắt đầu sẽ lấy Kết thúc của task trước)`}
                                         className="w-full px-1 py-0.5 text-center text-xs font-semibold tabular-nums text-slate-800 bg-blue-50/40 hover:bg-blue-50 focus:bg-white focus:ring-1 focus:ring-blue-500 border border-blue-200/70 focus:border-blue-500 rounded outline-none transition"
                                       />
