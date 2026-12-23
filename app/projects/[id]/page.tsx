@@ -1357,8 +1357,25 @@ export default function ProjectDetailPage() {
       }
     });
 
+    // Listen for AI Agent Plan Import completion to refresh live without reload
+    const handleAiPlanUpdated = (ev: Event) => {
+      const custom = ev as CustomEvent<{ projectId?: string; planId?: string }>;
+      if (custom.detail?.projectId === projectId) {
+        fetchProjectById(projectId).then((fresh) => {
+          if (fresh) {
+            setProject(fresh);
+            if (custom.detail?.planId) {
+              setActivePlanId(custom.detail.planId);
+            }
+          }
+        });
+      }
+    };
+    window.addEventListener("jpt:project-plan-updated", handleAiPlanUpdated);
+
     return () => {
       unsubscribe();
+      window.removeEventListener("jpt:project-plan-updated", handleAiPlanUpdated);
     };
   }, [projectId]);
 
@@ -4626,6 +4643,25 @@ export default function ProjectDetailPage() {
                     )}
                     <span>{isImportingPlan ? "Đang nhập..." : "Nhập"}</span>
                   </button>
+
+                  {/* Nút AI Nhập Kế Hoạch (chỉ hiển thị với Admin) */}
+                  {currentUserRole === "Admin" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent("jpt:open-ai-plan-import", {
+                            detail: { projectId: project.id, planId: activePlanId },
+                          })
+                        );
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1 bg-gradient-to-r from-teal-600 to-[#1f4fd1] hover:from-teal-700 hover:to-[#193fa8] text-white rounded-lg text-xs font-semibold transition cursor-pointer shadow-xs"
+                      title="Đưa bảng kế hoạch bất kỳ (Excel, PDF, ảnh chụp, text) để AI chuẩn hóa về form chuẩn và nhập vào dự án"
+                    >
+                      <Sparkles size={13} className="text-amber-300" />
+                      <span>AI Nhập</span>
+                    </button>
+                  )}
 
                   {/* Nút Xuất File (Excel / CSV / Mẫu) kèm Dropdown */}
                   <div className="relative">

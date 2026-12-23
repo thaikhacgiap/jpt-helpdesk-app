@@ -1110,6 +1110,120 @@ async function callGeminiOnce(params: {
   return { ok: res.ok, status: res.status, data };
 }
 
+export async function callGeminiJsonWithFallback(params: {
+  systemInstruction: string;
+  userParts: any[];
+  maxOutputTokens?: number;
+}): Promise<{ text: string; modelUsed: string }> {
+  const config = await loadServerAiAgentConfig();
+  if (!config.enabled) {
+    throw new Error("AI Agent đang tạm tắt trong cấu hình Admin.");
+  }
+  if (!config.geminiApiKey) {
+    throw new Error(
+      "Chưa cấu hình Gemini API Key miễn phí. Vui lòng bấm biểu tượng Cài đặt (⚙) để nhập key từ Google AI Studio."
+    );
+  }
+
+  const configuredModel = (config.model || "auto").trim();
+  const initialModels =
+    configuredModel && configuredModel !== "auto"
+      ? Array.from(new Set([configuredModel, ...FALLBACK_MODELS]))
+      : [...FALLBACK_MODELS];
+
+  const tryCandidates = async (candidates: string[]) => {
+    let lastErr = "";
+    for (const model of candidates) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: params.systemInstruction }],
+          },
+          contents: [
+            {
+              role: "user",
+              parts: params.userParts,
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: params.maxOutputTokens ?? 8192,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const text = (data?.candidates?.[0]?.content?.parts || [])
+          .map((p: any) => p?.text || "")
+          .join("")
+          .trim();
+        if (text) {
+          return { ok: true as const, text, modelUsed: model, lastErr: "" };
+        }
+        lastErr = "AI trả về dữ liệu trống.";
+        continue;
+      }
+
+      const apiMsg = data?.error?.message || `HTTP ${res.status}`;
+      lastErr = apiMsg;
+      const msgLower = apiMsg.toLowerCase();
+      if (
+        res.status === 401 ||
+        res.status === 403 ||
+        msgLower.includes("api key not valid") ||
+        msgLower.includes("api_key_invalid")
+      ) {
+        return { ok: false as const, text: "", modelUsed: model, lastErr, fatal: true };
+      }
+      if (
+        res.status === 400 ||
+        res.status === 404 ||
+        res.status === 429 ||
+        res.status === 503 ||
+        msgLower.includes("no longer available") ||
+        msgLower.includes("not found") ||
+        msgLower.includes("deprecated")
+      ) {
+        continue;
+      }
+      return { ok: false as const, text: "", modelUsed: model, lastErr, fatal: true };
+    }
+    return { ok: false as const, text: "", modelUsed: "", lastErr, fatal: false };
+  };
+
+  let result = await tryCandidates(initialModels);
+  if (!result.ok && !result.fatal) {
+    const liveModels = await listAvailableGeminiModels(config.geminiApiKey);
+    const unseen = liveModels.filter((m) => !initialModels.includes(m));
+    if (unseen.length > 0) {
+      result = await tryCandidates(unseen);
+    }
+  }
+
+  if (!result.ok) {
+    if (
+      result.lastErr.toLowerCase().includes("api key") ||
+      result.lastErr.toLowerCase().includes("api_key_invalid")
+    ) {
+      throw new Error("Gemini API Key không hợp lệ. Vui lòng kiểm tra lại trong Cài đặt AI.");
+    }
+    if (result.lastErr.toLowerCase().includes("quota") || result.lastErr.includes("429")) {
+      throw new Error("Gói Gemini miễn phí vừa chạm giới hạn lượt/phút. Vui lòng đợi 30–60 giây rồi thử lại.");
+    }
+    throw new Error(`Lỗi phân tích kế hoạch với Gemini: ${result.lastErr}`);
+  }
+
+  return { text: result.text, modelUsed: result.modelUsed };
+}
+
 export async function runAdminAiAgent(params: {
   messages: AiChatTurn[];
   userName: string;
