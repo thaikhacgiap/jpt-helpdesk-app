@@ -57,14 +57,20 @@ export async function fetchOpportunities(forceRefresh: boolean = false): Promise
         }
 
         if (typeof window !== "undefined" && allData.length > 0) {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(allData));
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(allData));
+          } catch {
+            // Ignore localStorage quota errors
+          }
         }
         return allData;
       } catch (err) {
         console.error("fetchOpportunities error:", err);
         if (typeof window !== "undefined") {
-          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-          if (cached) return JSON.parse(cached);
+          try {
+            const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+            if (cached) return JSON.parse(cached);
+          } catch {}
         }
         return [];
       }
@@ -72,6 +78,12 @@ export async function fetchOpportunities(forceRefresh: boolean = false): Promise
     600, // 10 phút
     forceRefresh
   );
+}
+
+function hasWholeOppToken(haystack: string, token: string): boolean {
+  if (!haystack || !token) return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(haystack);
 }
 
 // ─── Fetch Opportunities By Customer ─────────────────────────
@@ -87,62 +99,43 @@ export async function fetchOpportunitiesByCustomer(
   let codeMatch = (customerCode || "").trim().toLowerCase();
   let nameMatch = (customerName || "").trim().toLowerCase();
 
-  // 1. Direct database query if UUID
   const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
-  if (isUUID) {
+  if (isUUID && (!codeMatch || !nameMatch)) {
     try {
-      const { data, error } = await supabase
-        .from("opportunities")
-        .select("*")
-        .eq("customer_id", raw)
-        .order("created_at", { ascending: false });
-
-      if (!error && data && data.length > 0) {
-        return data;
+      const { data: cust } = await supabase
+        .from("customers")
+        .select("id, code, name")
+        .eq("id", raw)
+        .maybeSingle();
+      if (cust) {
+        if (!codeMatch && cust.code) codeMatch = cust.code.trim().toLowerCase();
+        if (!nameMatch && cust.name) nameMatch = cust.name.trim().toLowerCase();
       }
     } catch (e) {
-      console.warn("Direct query opportunities by customer UUID warning:", e);
-    }
-
-    // If UUID and code/name not provided, look up customer to get code & name for matching
-    if (!codeMatch || !nameMatch) {
-      try {
-        const { data: cust } = await supabase
-          .from("customers")
-          .select("id, code, name")
-          .eq("id", raw)
-          .single();
-        if (cust) {
-          if (!codeMatch && cust.code) codeMatch = cust.code.trim().toLowerCase();
-          if (!nameMatch && cust.name) nameMatch = cust.name.trim().toLowerCase();
-        }
-      } catch (e) {
-        console.warn("Customer lookup for opp matching warning:", e);
-      }
+      console.warn("Customer lookup for opp matching warning:", e);
     }
   }
 
-  // 2. Memory / cache filtering
+  // Merge UUID + code + name matches across all paginated opportunities
   const all = await fetchOpportunities();
-  return all.filter(o => {
-    const oppCId = (o.customer_id || "").toLowerCase();
-    const oppCCode = (o.customer_code || "").toLowerCase();
-    const oppCName = (o.customer_name || "").toLowerCase();
+  return all.filter((o) => {
+    const oppCId = (o.customer_id || "").trim().toLowerCase();
+    const oppCCode = (o.customer_code || "").trim().toLowerCase();
+    const oppCName = (o.customer_name || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 
-    // Direct match by identifier
-    if (oppCId === q || oppCCode === q || (oppCName && (oppCName === q || oppCName.includes(q)))) {
+    if (oppCId === q || oppCCode === q || (!isUUID && oppCName && (oppCName === q || oppCName.includes(q)))) {
       return true;
     }
 
-    // Match by customer code (e.g. SHBFC)
     if (codeMatch) {
-      if (oppCCode === codeMatch) return true;
-      if (oppCName === codeMatch || oppCName.includes(codeMatch)) return true;
-      if (o.name && o.name.toLowerCase().includes(codeMatch)) return true;
-      if (o.code && o.code.toLowerCase().includes(codeMatch)) return true;
+      if (oppCCode === codeMatch || oppCName === codeMatch) return true;
+      if (codeMatch.length >= 2) {
+        if (hasWholeOppToken(oppCName, codeMatch)) return true;
+        if (o.name && hasWholeOppToken(o.name.toLowerCase(), codeMatch)) return true;
+        if (o.code && hasWholeOppToken(o.code.toLowerCase(), codeMatch)) return true;
+      }
     }
 
-    // Match by customer name
     if (nameMatch) {
       if (oppCName && (oppCName === nameMatch || nameMatch.includes(oppCName) || oppCName.includes(nameMatch))) {
         return true;

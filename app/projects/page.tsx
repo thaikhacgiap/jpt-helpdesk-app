@@ -21,8 +21,10 @@ import { fetchNhanSu, NhanSu } from "@/lib/nhan-su-operations";
 import { fetchCustomers, Customer } from "@/lib/customer-operations";
 import CustomerSearchSelect from "@/components/common/customer-search-select";
 import StaffSearchSelect from "@/components/common/staff-search-select";
-import { fetchContractsByCustomer, Contract } from "@/lib/contract-operations";
-import { fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
+import ContractSearchSelect from "@/components/common/contract-search-select";
+import OpportunitySearchSelect from "@/components/common/opportunity-search-select";
+import { fetchContracts, fetchContractsByCustomer, Contract } from "@/lib/contract-operations";
+import { fetchOpportunities, fetchOpportunitiesByCustomer, Opportunity } from "@/lib/opportunity-operations";
 import { getCurrentUser, canDeleteResource, UserSession } from "@/lib/auth-operations";
 import {
   Search,
@@ -116,6 +118,9 @@ export default function ProjectsPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerContracts, setCustomerContracts] = useState<Contract[]>([]);
   const [customerOpportunities, setCustomerOpportunities] = useState<Opportunity[]>([]);
+  const [allContracts, setAllContracts] = useState<Contract[]>([]);
+  const [allOpportunities, setAllOpportunities] = useState<Opportunity[]>([]);
+  const [loadingLinks, setLoadingLinks] = useState(false);
   const [currentUserRole, setCurrentUserRole] = useState<UserSession["role"] | null>(null);
   const canDeleteProject = canDeleteResource(currentUserRole, "project");
 
@@ -342,6 +347,16 @@ export default function ProjectsPage() {
     setCustomerOpportunities([]);
     setError("");
     setIsModalOpen(true);
+
+    // Preload full paginated contracts & opportunities so the search dropdown has 100% records
+    setLoadingLinks(true);
+    Promise.all([fetchContracts(), fetchOpportunities()])
+      .then(([contractsAll, oppsAll]) => {
+        setAllContracts(contractsAll);
+        setAllOpportunities(oppsAll);
+      })
+      .catch((err) => console.error("Error preloading contracts/opportunities:", err))
+      .finally(() => setLoadingLinks(false));
   };
 
   const handleCustomerChange = async (customerId: string) => {
@@ -359,6 +374,7 @@ export default function ProjectsPage() {
     }));
 
     if (customerId) {
+      setLoadingLinks(true);
       try {
         const [contracts, opportunities] = await Promise.all([
           fetchContractsByCustomer(customerId, selectedCust?.code, selectedCust?.name),
@@ -370,6 +386,8 @@ export default function ProjectsPage() {
         console.error("Error fetching customer related data:", err);
         setCustomerContracts([]);
         setCustomerOpportunities([]);
+      } finally {
+        setLoadingLinks(false);
       }
     } else {
       setCustomerContracts([]);
@@ -377,36 +395,87 @@ export default function ProjectsPage() {
     }
   };
 
-  const handleOpportunityChange = (oppId: string) => {
-    const selectedOpp = customerOpportunities.find(o => o.id === oppId);
+  const resolveCustomerByText = (nameOrCode?: string | null): Customer | undefined => {
+    const raw = (nameOrCode || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!raw) return undefined;
+    return customers.find((c) => {
+      const n = (c.name || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+      const code = (c.code || "").trim().toLowerCase();
+      return n === raw || (code && code === raw) || (n && (n.includes(raw) || raw.includes(n)));
+    });
+  };
+
+  const handleOpportunityChange = (oppId: string, oppObj?: Opportunity | null) => {
+    const selectedOpp =
+      oppObj ||
+      customerOpportunities.find(o => o.id === oppId) ||
+      allOpportunities.find(o => o.id === oppId);
     setFormData(prev => {
       const nextCode = selectedOpp?.code ? selectedOpp.code : prev.code;
+      let nextCustomerId = prev.customerId;
+      let nextCustomerName = prev.customer;
+      if (!nextCustomerId && selectedOpp) {
+        const matchedCust =
+          (selectedOpp.customer_id && customers.find((c) => c.id === selectedOpp.customer_id)) ||
+          resolveCustomerByText(selectedOpp.customer_name) ||
+          resolveCustomerByText(selectedOpp.customer_code);
+        if (matchedCust) {
+          nextCustomerId = matchedCust.id;
+          nextCustomerName = matchedCust.name;
+        } else if (selectedOpp.customer_name) {
+          nextCustomerName = selectedOpp.customer_name;
+        }
+      }
       return {
         ...prev,
+        customerId: nextCustomerId,
+        customer: nextCustomerName,
         opportunityId: oppId,
         opportunityCode: selectedOpp?.code || "",
         opportunityName: selectedOpp?.name || "",
         contractId: "",
         contractNo: "",
         // Lấy từ "code" trong bảng opportunity nếu chọn "cơ hội"
-        code: nextCode || prev.code
+        code: oppId ? (nextCode || prev.code) : prev.code
       };
     });
   };
 
-  const handleContractChange = (contractId: string) => {
-    const selectedContr = customerContracts.find(c => c.id === contractId);
+  const handleContractChange = (contractId: string, contrObj?: Contract | null) => {
+    const selectedContr =
+      contrObj ||
+      customerContracts.find(c => c.id === contractId) ||
+      allContracts.find(c => c.id === contractId);
     setFormData(prev => {
       // Lấy từ "PROJECT ID" trong bảng contract nếu chọn hợp đồng
       const nextCode = selectedContr?.project_id || selectedContr?.code || selectedContr?.contract_no;
+      let nextCustomerId = prev.customerId;
+      let nextCustomerName = prev.customer;
+      if (!nextCustomerId && selectedContr) {
+        const matchedCust =
+          resolveCustomerByText(selectedContr.end_user) ||
+          resolveCustomerByText(selectedContr.customer);
+        if (matchedCust) {
+          nextCustomerId = matchedCust.id;
+          nextCustomerName = matchedCust.name;
+        } else if (selectedContr.end_user || selectedContr.customer) {
+          nextCustomerName = selectedContr.end_user || selectedContr.customer || "";
+        }
+      }
       return {
         ...prev,
+        customerId: nextCustomerId,
+        customer: nextCustomerName,
         contractId,
         contractNo: selectedContr?.contract_no || selectedContr?.code || "",
         opportunityId: "",
         opportunityCode: "",
         opportunityName: "",
-        code: nextCode || prev.code
+        code: contractId ? (nextCode || prev.code) : prev.code,
+        description:
+          !prev.description.trim() && selectedContr?.description
+            ? selectedContr.description
+            : prev.description
       };
     });
   };
@@ -1668,50 +1737,86 @@ return (
                 </div>
               </div>
 
-              {/* Dropdown tương ứng với Option đã chọn */}
+              {/* Searchable Dropdown tương ứng với Option đã chọn */}
               {linkSource === "contract" ? (
-                <div>
-                  <select
+                <div className="space-y-2">
+                  <ContractSearchSelect
                     value={formData.contractId}
-                    onChange={(e) => handleContractChange(e.target.value)}
-                    disabled={!formData.customerId || customerContracts.length === 0}
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-sm bg-white cursor-pointer disabled:bg-slate-100 disabled:text-slate-400 font-medium"
-                  >
-                    <option value="">
-                      {!formData.customerId
-                        ? "-- Vui lòng chọn khách hàng trước --"
-                        : customerContracts.length === 0
-                          ? "-- Không có hợp đồng liên quan --"
-                          : "-- Chọn hợp đồng liên kết dự án --"}
-                    </option>
-                    {customerContracts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.contract_no || c.code} {c.project_id ? `(Project ID: ${c.project_id})` : ""} - {c.service || c.name || "Hợp đồng"}
-                      </option>
-                    ))}
-                  </select>
+                    valueKey="id"
+                    onChange={(id, contr) => handleContractChange(id, contr)}
+                    contracts={customerContracts}
+                    allContracts={allContracts}
+                    hasCustomerFilter={Boolean(formData.customerId)}
+                    loading={loadingLinks}
+                    placeholder={
+                      formData.customerId
+                        ? `-- Tìm và chọn hợp đồng (${customerContracts.length} HĐ của KH / ${allContracts.length} toàn bộ) --`
+                        : `-- Tìm và chọn hợp đồng theo số HĐ, Project ID, nội dung (${allContracts.length} HĐ) --`
+                    }
+                  />
+                  {(() => {
+                    const picked =
+                      customerContracts.find((c) => c.id === formData.contractId) ||
+                      allContracts.find((c) => c.id === formData.contractId);
+                    if (!picked) return null;
+                    const diffEndUser =
+                      picked.end_user &&
+                      picked.customer &&
+                      picked.end_user.trim().toLowerCase() !== picked.customer.trim().toLowerCase();
+                    return (
+                      <div className="px-3 py-2 rounded-xl bg-white border border-blue-200/80 text-[11.5px] space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-blue-700">
+                            {picked.contract_no || picked.code}
+                          </span>
+                          {picked.project_id && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-mono font-bold">
+                              {picked.project_id}
+                            </span>
+                          )}
+                          {picked.service && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold">
+                              {picked.service}
+                            </span>
+                          )}
+                          {picked.status && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                              {picked.status}
+                            </span>
+                          )}
+                          {(picked.signed_date || picked.expiry_date) && (
+                            <span className="text-[10.5px] text-slate-500 ml-auto">
+                              {picked.signed_date || "?"} → {picked.expiry_date || "?"}
+                            </span>
+                          )}
+                        </div>
+                        {picked.description && (
+                          <p className="text-slate-700 leading-snug">{picked.description}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-500">
+                          {picked.customer && <span>KH ký HĐ: <strong className="text-slate-700">{picked.customer}</strong></span>}
+                          {diffEndUser && <span>End User: <strong className="text-teal-700">{picked.end_user}</strong></span>}
+                          {picked.am && <span>AM: <strong className="text-slate-700">{picked.am}</strong></span>}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div>
-                  <select
+                  <OpportunitySearchSelect
                     value={formData.opportunityId}
-                    onChange={(e) => handleOpportunityChange(e.target.value)}
-                    disabled={!formData.customerId || customerOpportunities.length === 0}
-                    className="w-full px-3 py-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-500 text-sm bg-white cursor-pointer disabled:bg-slate-100 disabled:text-slate-400 font-medium"
-                  >
-                    <option value="">
-                      {!formData.customerId
-                        ? "-- Vui lòng chọn khách hàng trước --"
-                        : customerOpportunities.length === 0
-                          ? "-- Không có cơ hội liên quan --"
-                          : "-- Chọn cơ hội liên kết dự án --"}
-                    </option>
-                    {customerOpportunities.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        [{o.code}] {o.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(id, opp) => handleOpportunityChange(id, opp)}
+                    opportunities={customerOpportunities}
+                    allOpportunities={allOpportunities}
+                    hasCustomerFilter={Boolean(formData.customerId)}
+                    loading={loadingLinks}
+                    placeholder={
+                      formData.customerId
+                        ? `-- Tìm và chọn cơ hội (${customerOpportunities.length} cơ hội của KH / ${allOpportunities.length} toàn bộ) --`
+                        : `-- Tìm và chọn cơ hội theo mã, tên cơ hội (${allOpportunities.length} cơ hội) --`
+                    }
+                  />
                 </div>
               )}
             </div>

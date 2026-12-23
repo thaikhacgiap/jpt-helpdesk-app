@@ -160,14 +160,20 @@ export async function fetchContracts(forceRefresh: boolean = false): Promise<Con
         const normalized = allData.map(normalizeContract);
 
         if (typeof window !== "undefined" && normalized.length > 0) {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+          } catch {
+            // Ignore localStorage quota errors — never discard fresh Supabase data
+          }
         }
         return normalized;
       } catch (err) {
         console.error("fetchContracts error:", err);
         if (typeof window !== "undefined") {
-          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-          if (cached) return JSON.parse(cached).map(normalizeContract);
+          try {
+            const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
+            if (cached) return JSON.parse(cached).map(normalizeContract);
+          } catch {}
         }
         return [];
       }
@@ -175,6 +181,39 @@ export async function fetchContracts(forceRefresh: boolean = false): Promise<Con
     600, // 10 phút
     forceRefresh
   );
+}
+
+function normalizeMatchText(s?: string | null): string {
+  return (s || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function stripVietnameseAccents(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D");
+}
+
+function normalizeCompanyAliases(s: string): string {
+  return stripVietnameseAccents(normalizeMatchText(s))
+    .replace(/\bcty\b/g, "cong ty")
+    .replace(/\bcp\b/g, "co phan")
+    .replace(/\bnh\s+tmcp\b/g, "ngan hang thuong mai co phan")
+    .replace(/\btmcp\b/g, "thuong mai co phan")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasWholeToken(haystack: string, token: string): boolean {
+  if (!haystack || !token) return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i");
+  return re.test(haystack);
 }
 
 // ─── Fetch Contracts By Customer ──────────────────────────────
@@ -185,72 +224,74 @@ export async function fetchContractsByCustomer(
 ): Promise<Contract[]> {
   if (!customerIdentifier || !customerIdentifier.trim()) return [];
   const raw = customerIdentifier.trim();
-  const q = raw.toLowerCase();
+  const q = normalizeMatchText(raw);
 
-  let codeMatch = (customerCode || "").trim().toLowerCase();
-  let nameMatch = (customerName || "").trim().toLowerCase();
+  let codeMatch = normalizeMatchText(customerCode);
+  let nameMatch = normalizeMatchText(customerName);
+  let engNameMatch = "";
 
-  // 1. Direct database query if UUID
+  // Lookup customer metadata when UUID is passed so we have code, full name & English name
   const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
   if (isUUID) {
     try {
-      const { data, error } = await supabase
-        .from("contracts")
-        .select("*")
-        .or(`customer_id.eq.${raw},supplier_id.eq.${raw}`)
-        .order("created_at", { ascending: false });
-
-      if (!error && data && data.length > 0) {
-        return data.map(normalizeContract);
+      const { data: cust } = await supabase
+        .from("customers")
+        .select("id, code, name, ten_tieng_anh")
+        .eq("id", raw)
+        .maybeSingle();
+      if (cust) {
+        if (!codeMatch && cust.code) codeMatch = normalizeMatchText(cust.code);
+        if (!nameMatch && cust.name) nameMatch = normalizeMatchText(cust.name);
+        if (cust.ten_tieng_anh) engNameMatch = normalizeMatchText(cust.ten_tieng_anh);
       }
-    } catch (e) {
-      console.warn("Direct query by customer UUID warning:", e);
-    }
-
-    if (!codeMatch || !nameMatch) {
-      try {
-        const { data: cust } = await supabase
-          .from("customers")
-          .select("id, code, name")
-          .eq("id", raw)
-          .single();
-        if (cust) {
-          if (!codeMatch && cust.code) codeMatch = cust.code.trim().toLowerCase();
-          if (!nameMatch && cust.name) nameMatch = cust.name.trim().toLowerCase();
-        }
-      } catch {}
-    }
+    } catch {}
   }
 
-  // 2. Memory / cache filtering
+  const nameNorm = nameMatch ? normalizeCompanyAliases(nameMatch) : "";
+  const engNorm = engNameMatch && engNameMatch.length >= 4 ? normalizeCompanyAliases(engNameMatch) : "";
+  const codeAscii = codeMatch ? stripVietnameseAccents(codeMatch) : "";
+
+  const matchesFieldName = (fieldRaw?: string | null): boolean => {
+    const f = normalizeMatchText(fieldRaw);
+    if (!f) return false;
+    if (!isUUID && q && (f === q || f.includes(q))) return true;
+    if (nameMatch && (f === nameMatch || f.includes(nameMatch) || (f.length >= 6 && nameMatch.includes(f)))) {
+      return true;
+    }
+    const fNorm = normalizeCompanyAliases(f);
+    if (nameNorm && (fNorm === nameNorm || fNorm.includes(nameNorm) || (fNorm.length >= 6 && nameNorm.includes(fNorm)))) {
+      return true;
+    }
+    if (engNorm && (fNorm === engNorm || fNorm.includes(engNorm) || (fNorm.length >= 6 && engNorm.includes(fNorm)))) {
+      return true;
+    }
+    if (codeAscii) {
+      if (fNorm === codeAscii) return true;
+      if (codeAscii.length >= 2 && hasWholeToken(fNorm, codeAscii)) return true;
+    }
+    return false;
+  };
+
+  // Load all contracts (paginated, cached) and match across customer, end_user, supplier & contract_no
   const all = await fetchContracts();
-  return all.filter(c => {
-    const cid = (c.customer_id || "").toLowerCase();
-    const sid = (c.supplier_id || "").toLowerCase();
-    const cust = (c.customer || "").toLowerCase();
-    const sup = (c.supplier || "").toLowerCase();
-    const eu = (c.end_user || "").toLowerCase();
-    const cname = (c.customer_name || "").toLowerCase();
+  return all.filter((c) => {
+    const cid = normalizeMatchText(c.customer_id);
+    const sid = normalizeMatchText(c.supplier_id);
+    if (cid === q || sid === q) return true;
 
     if (
-      cid === q || sid === q ||
-      (cust && cust.includes(q)) ||
-      (sup && sup.includes(q)) ||
-      (eu && eu.includes(q)) ||
-      (cname && cname.includes(q))
+      matchesFieldName(c.customer) ||
+      matchesFieldName(c.customer_name) ||
+      matchesFieldName(c.end_user) ||
+      matchesFieldName(c.supplier)
     ) {
       return true;
     }
 
-    if (codeMatch) {
-      if (cust && cust.includes(codeMatch)) return true;
-      if (cname && cname.includes(codeMatch)) return true;
-      if (eu && eu.includes(codeMatch)) return true;
-    }
-
-    if (nameMatch) {
-      if (cust && (cust.includes(nameMatch) || nameMatch.includes(cust))) return true;
-      if (cname && (cname.includes(nameMatch) || nameMatch.includes(cname))) return true;
+    // Also match whole customer code token in contract_no (e.g. "26112026/HĐMB/PA-JPT")
+    if (codeAscii && codeAscii.length >= 2) {
+      const cNoNorm = stripVietnameseAccents(normalizeMatchText(c.contract_no));
+      if (hasWholeToken(cNoNorm, codeAscii)) return true;
     }
 
     return false;

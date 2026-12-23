@@ -1,13 +1,33 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { Search, FileText, ChevronDown, Check, X, Loader2 } from "lucide-react";
-import { Contract, fetchContracts, isContractValid } from "@/lib/contract-operations";
+import { createPortal } from "react-dom";
+import {
+  Search,
+  FileText,
+  ChevronDown,
+  Check,
+  X,
+  Loader2,
+  Building2,
+  Calendar,
+  Globe,
+  User,
+} from "lucide-react";
+import { Contract, fetchContracts } from "@/lib/contract-operations";
 
 export interface ContractSearchSelectProps {
   value?: string | null;
+  /** Which field to read/emit as `value`. Defaults to `"contract_no"` for Ticket filter compatibility; pass `"id"` for Project link. */
+  valueKey?: "contract_no" | "id";
   onChange: (value: string, contract?: Contract | null) => void;
+  /** Primary contract list (e.g. filtered for currently selected customer) */
   contracts?: Contract[];
+  /** Full list of all contracts so user can also search across the whole system */
+  allContracts?: Contract[];
+  /** Whether a customer filter is currently active */
+  hasCustomerFilter?: boolean;
+  loading?: boolean;
   placeholder?: string;
   allowAll?: boolean;
   allValue?: string;
@@ -20,11 +40,63 @@ export interface ContractSearchSelectProps {
   dropdownPosition?: "fixed" | "absolute";
 }
 
+function stripAccents(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase();
+}
+
+function matchesContractQuery(c: Contract, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const qNoAccent = stripAccents(q);
+  const fields = [
+    c.contract_no,
+    c.project_id,
+    c.code,
+    c.description,
+    c.service,
+    c.name,
+    c.customer,
+    c.end_user,
+    c.supplier,
+    c.am,
+    c.status,
+    c.fy,
+  ];
+  return fields.some((f) => {
+    if (!f) return false;
+    const fl = f.toLowerCase();
+    return fl.includes(q) || stripAccents(fl).includes(qNoAccent);
+  });
+}
+
+function getStatusPillClass(status?: string): string {
+  const s = (status || "").toLowerCase();
+  if (s.includes("đang") || s.includes("active") || s.includes("hiệu lực")) {
+    return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  }
+  if (s.includes("hoàn thành") || s.includes("completed")) {
+    return "bg-blue-50 text-blue-700 border-blue-200";
+  }
+  if (s.includes("hết hạn") || s.includes("hủy") || s.includes("expired")) {
+    return "bg-rose-50 text-rose-700 border-rose-200";
+  }
+  return "bg-slate-100 text-slate-600 border-slate-200";
+}
+
 export default function ContractSearchSelect({
   value = "",
+  valueKey = "contract_no",
   onChange,
-  contracts: propContracts,
-  placeholder = "-- Tìm và chọn hợp đồng --",
+  contracts,
+  allContracts: propAllContracts,
+  hasCustomerFilter = false,
+  loading = false,
+  placeholder = "-- Tìm theo số HĐ, Project ID, nội dung, khách hàng... --",
   allowAll = false,
   allValue = "",
   allLabel = "Tất cả hợp đồng",
@@ -33,143 +105,136 @@ export default function ContractSearchSelect({
   required = false,
   className = "",
   size = "md",
-  dropdownPosition = "fixed",
 }: ContractSearchSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterMode, setFilterMode] = useState<"valid" | "all">("valid");
-  const [internalContracts, setInternalContracts] = useState<Contract[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [scope, setScope] = useState<"customer" | "all">(hasCustomerFilter ? "customer" : "all");
+  const [internalAll, setInternalAll] = useState<Contract[]>(propAllContracts || []);
+  const [loadingAll, setLoadingAll] = useState(false);
   const [dropdownRect, setDropdownRect] = useState<DOMRect | null>(null);
+  const [mounted, setMounted] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Load contracts if not provided via props
   useEffect(() => {
-    if (propContracts && propContracts.length > 0) {
-      setInternalContracts(propContracts);
-      return;
-    }
+    setMounted(true);
+  }, []);
 
-    let isMounted = true;
-    setIsLoading(true);
+  useEffect(() => {
+    setScope(hasCustomerFilter ? "customer" : "all");
+  }, [hasCustomerFilter]);
+
+  useEffect(() => {
+    if (propAllContracts && propAllContracts.length > 0) {
+      setInternalAll(propAllContracts);
+    }
+  }, [propAllContracts]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (internalAll.length > 0) return;
+    if (!hasCustomerFilter && contracts && contracts.length > 0) return;
+    let alive = true;
+    setLoadingAll(true);
     fetchContracts()
       .then((data) => {
-        if (isMounted) setInternalContracts(data || []);
+        if (alive) setInternalAll(data || []);
       })
-      .catch((err) => console.error("Error fetching contracts for select:", err))
+      .catch((err) => console.error("ContractSearchSelect load all error:", err))
       .finally(() => {
-        if (isMounted) setIsLoading(false);
+        if (alive) setLoadingAll(false);
       });
-
     return () => {
-      isMounted = false;
+      alive = false;
     };
-  }, [propContracts]);
+  }, [isOpen, internalAll.length, hasCustomerFilter, contracts]);
 
-  // Keep internal list in sync if prop changes
   useEffect(() => {
-    if (propContracts) {
-      setInternalContracts(propContracts);
-    }
-  }, [propContracts]);
-
-  // Handle outside click & window resize
-  useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
+    if (!isOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
         containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        !containerRef.current.contains(target) &&
+        (!dropdownRef.current || !dropdownRef.current.contains(target))
       ) {
         setIsOpen(false);
         setSearchQuery("");
       }
     };
-
-    const handleScrollOrResize = () => {
-      if (isOpen && triggerBtnRef.current) {
+    const updateRect = () => {
+      if (triggerBtnRef.current) {
         setDropdownRect(triggerBtnRef.current.getBoundingClientRect());
       }
     };
-
-    document.addEventListener("mousedown", handleOutsideClick);
-    window.addEventListener("scroll", handleScrollOrResize, true);
-    window.addEventListener("resize", handleScrollOrResize);
-
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("scroll", updateRect, true);
+    window.addEventListener("resize", updateRect);
     return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-      window.removeEventListener("scroll", handleScrollOrResize, true);
-      window.removeEventListener("resize", handleScrollOrResize);
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("scroll", updateRect, true);
+      window.removeEventListener("resize", updateRect);
     };
   }, [isOpen]);
 
-  // Compute valid contracts
-  const validContracts = useMemo(() => {
-    return internalContracts.filter((c) => isContractValid(c));
-  }, [internalContracts]);
+  const customerList = contracts || [];
+  const allList = internalAll.length > 0 ? internalAll : customerList;
 
-  // If no valid contracts, default to 'all' so user sees contracts
-  useEffect(() => {
-    if (internalContracts.length > 0 && validContracts.length === 0) {
-      setFilterMode("all");
-    }
-  }, [internalContracts.length, validContracts.length]);
-
-  // Find currently selected contract
   const isAllSelected = allowAll && (!value || value === allValue);
+
   const selectedContract = useMemo(() => {
     if (isAllSelected || !value) return null;
     const cleanVal = String(value).trim().toLowerCase();
-    return (
-      internalContracts.find((c) => {
-        const no = (c.contract_no || c.code || "").toLowerCase();
-        return no === cleanVal || c.id === value;
-      }) || null
-    );
-  }, [internalContracts, value, isAllSelected]);
+    const matchFn = (c: Contract) => {
+      if (valueKey === "id") return c.id === value;
+      const no = (c.contract_no || c.code || "").trim().toLowerCase();
+      return no === cleanVal || c.id === value;
+    };
+    return customerList.find(matchFn) || allList.find(matchFn) || null;
+  }, [value, valueKey, customerList, allList, isAllSelected]);
 
-  // Filter contracts by mode & query
-  const filteredContracts = useMemo(() => {
-    let list = filterMode === "valid" ? validContracts : internalContracts;
-    if (!searchQuery.trim()) return list;
-    const q = searchQuery.toLowerCase().trim();
-    return list.filter(
-      (c) =>
-        (c.contract_no && c.contract_no.toLowerCase().includes(q)) ||
-        (c.code && c.code.toLowerCase().includes(q)) ||
-        (c.project_id && c.project_id.toLowerCase().includes(q)) ||
-        (c.name && c.name.toLowerCase().includes(q)) ||
-        (c.service && c.service.toLowerCase().includes(q)) ||
-        (c.description && c.description.toLowerCase().includes(q)) ||
-        (c.customer && c.customer.toLowerCase().includes(q)) ||
-        (c.customer_name && c.customer_name.toLowerCase().includes(q))
-    );
-  }, [filterMode, validContracts, internalContracts, searchQuery]);
+  const { primaryList, extraGlobalMatches } = useMemo(() => {
+    const activeSource = scope === "customer" && hasCustomerFilter ? customerList : allList;
+    const filtered = activeSource.filter((c) => matchesContractQuery(c, searchQuery));
+
+    let extra: Contract[] = [];
+    if (scope === "customer" && hasCustomerFilter && searchQuery.trim().length >= 2) {
+      const existingIds = new Set(filtered.map((c) => c.id));
+      extra = allList
+        .filter((c) => !existingIds.has(c.id) && matchesContractQuery(c, searchQuery))
+        .slice(0, 30);
+    }
+
+    return {
+      primaryList: filtered.slice(0, 120),
+      extraGlobalMatches: extra,
+    };
+  }, [scope, hasCustomerFilter, customerList, allList, searchQuery]);
 
   const handleToggle = () => {
     if (disabled) return;
     if (!isOpen && triggerBtnRef.current) {
       setDropdownRect(triggerBtnRef.current.getBoundingClientRect());
-    }
-    setIsOpen((prev) => !prev);
-    if (!isOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
+      setIsOpen(true);
+      setTimeout(() => searchInputRef.current?.focus(), 30);
+    } else {
+      setIsOpen(false);
+      setSearchQuery("");
     }
   };
 
-  const handleSelect = (contract: Contract | null, isAllOption = false) => {
-    if (isAllOption) {
-      onChange(allValue, null);
-    } else if (contract) {
-      const selectedVal = contract.contract_no || contract.code || "";
-      onChange(selectedVal, contract);
-    } else {
-      onChange("", null);
-    }
+  const handleSelect = (c: Contract) => {
+    const outVal = valueKey === "id" ? c.id : c.contract_no || c.code || c.id;
+    onChange(outVal, c);
+    setIsOpen(false);
+    setSearchQuery("");
+  };
+
+  const handleSelectAll = () => {
+    onChange(allValue, null);
     setIsOpen(false);
     setSearchQuery("");
   };
@@ -180,27 +245,122 @@ export default function ContractSearchSelect({
     setSearchQuery("");
   };
 
-  // Determine display label
-  let displayText = "";
-  let displayCode = "";
-  let displayName = "";
+  const isRowSelected = (c: Contract) => {
+    if (isAllSelected || !value) return false;
+    if (valueKey === "id") return c.id === value;
+    const no = (c.contract_no || c.code || "").trim().toLowerCase();
+    return no === String(value).trim().toLowerCase() || c.id === value;
+  };
 
-  if (isAllSelected) {
-    displayText = allLabel;
-  } else if (selectedContract) {
-    displayText = selectedContract.contract_no || selectedContract.code || "";
-    if (selectedContract.project_id && selectedContract.project_id !== displayText) {
-      displayCode = selectedContract.project_id;
-    }
-    displayName = selectedContract.name || (selectedContract as any).description || (selectedContract as any).service || "";
-  } else if (value) {
-    displayText = value;
-  }
+  const renderContractRow = (c: Contract) => {
+    const isSelected = isRowSelected(c);
+    const titleDesc = c.description || c.name || c.service || "Chưa có mô tả hợp đồng";
+    const showEndUser =
+      c.end_user &&
+      c.customer &&
+      c.end_user.trim().toLowerCase() !== c.customer.trim().toLowerCase();
+
+    return (
+      <button
+        key={c.id}
+        type="button"
+        onClick={() => handleSelect(c)}
+        className={`w-full text-left px-3 py-2 rounded-xl transition cursor-pointer border ${
+          isSelected
+            ? "bg-blue-50/90 border-blue-200"
+            : "border-transparent hover:bg-slate-50 hover:border-slate-200/80"
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span className="text-xs font-bold text-slate-900 font-mono">
+              {c.contract_no || c.code || "(Chưa có số HĐ)"}
+            </span>
+            {c.project_id && (
+              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-mono font-bold">
+                {c.project_id}
+              </span>
+            )}
+            {c.service && (
+              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold">
+                {c.service}
+              </span>
+            )}
+            {c.status && (
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getStatusPillClass(
+                  c.status
+                )}`}
+              >
+                {c.status}
+              </span>
+            )}
+          </div>
+          {isSelected && <Check size={14} className="text-blue-600 shrink-0 mt-0.5" />}
+        </div>
+
+        <p
+          className="text-[11.5px] text-slate-700 mt-1 line-clamp-2 leading-snug"
+          title={titleDesc}
+        >
+          {titleDesc}
+        </p>
+
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-500">
+          {c.customer && (
+            <span className="inline-flex items-center gap-1 truncate max-w-[260px]" title={c.customer}>
+              <Building2 size={10} className="text-slate-400 shrink-0" />
+              <span className="truncate">{c.customer}</span>
+            </span>
+          )}
+          {showEndUser && (
+            <span
+              className="inline-flex items-center gap-1 text-teal-700 font-medium truncate max-w-[240px]"
+              title={`End User: ${c.end_user}`}
+            >
+              <span>EU: {c.end_user}</span>
+            </span>
+          )}
+          {(c.signed_date || c.expiry_date) && (
+            <span className="inline-flex items-center gap-1 shrink-0">
+              <Calendar size={10} className="text-slate-400" />
+              <span>
+                {c.signed_date || "?"} → {c.expiry_date || "?"}
+              </span>
+            </span>
+          )}
+          {c.am && (
+            <span className="inline-flex items-center gap-1 shrink-0">
+              <User size={10} className="text-slate-400" />
+              <span>{c.am}</span>
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
+
+  const dropdownStyle = useMemo<React.CSSProperties>(() => {
+    if (!dropdownRect) return {};
+    const spaceBelow = window.innerHeight - dropdownRect.bottom - 16;
+    const openUp = spaceBelow < 260 && dropdownRect.top > 300;
+    const width = Math.max(dropdownRect.width, 420);
+    const maxLeft = window.innerWidth - width - 12;
+    return {
+      position: "fixed",
+      left: Math.max(12, Math.min(dropdownRect.left, maxLeft)),
+      width: Math.min(width, window.innerWidth - 24),
+      ...(openUp
+        ? { bottom: window.innerHeight - dropdownRect.top + 6 }
+        : { top: dropdownRect.bottom + 6 }),
+      zIndex: 9999,
+    };
+  }, [dropdownRect]);
 
   const isSmall = size === "sm";
 
   return (
-    <div ref={containerRef} className={`relative w-full ${className}`}>
+    <div ref={containerRef} className={`relative ${className}`}>
       {required && (
         <input
           type="text"
@@ -212,291 +372,205 @@ export default function ContractSearchSelect({
         />
       )}
 
-      {/* Main Trigger Button */}
       <button
         ref={triggerBtnRef}
         type="button"
         disabled={disabled}
         onClick={handleToggle}
-        className={`w-full flex items-center justify-between gap-2 border rounded-xl bg-white text-left transition-all outline-none group cursor-pointer ${
-          isSmall
-            ? "px-3 py-1.5 text-xs h-[38px]"
-            : "px-3.5 py-2 text-sm h-[42px]"
+        className={`w-full bg-white border rounded-xl text-left flex items-center justify-between gap-2 transition ${
+          isSmall ? "px-3 py-1.5 text-xs h-[38px]" : "px-3 py-2.5 text-sm"
         } ${
-          disabled
-            ? "bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed"
-            : isOpen
-            ? "border-teal-500 ring-2 ring-teal-500/10 shadow-xs"
-            : displayText
-            ? "border-slate-300 text-slate-800 hover:border-slate-400"
-            : "border-slate-200 text-slate-400 hover:border-slate-300"
-        }`}
+          isOpen
+            ? "border-blue-500 ring-2 ring-blue-500/20"
+            : "border-slate-200 hover:border-slate-300"
+        } ${disabled ? "bg-slate-100 text-slate-400 cursor-not-allowed" : "cursor-pointer"}`}
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <FileText
             size={isSmall ? 13 : 15}
-            className={`shrink-0 transition-colors ${
-              displayText ? "text-teal-600" : "text-slate-400"
-            }`}
+            className={
+              selectedContract || (value && !isAllSelected)
+                ? "text-blue-600 shrink-0"
+                : "text-slate-400 shrink-0"
+            }
           />
-          {displayText ? (
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 truncate">
-              <span className="font-bold text-slate-800 text-xs sm:text-sm shrink-0">{displayText}</span>
-              {displayCode && (
-                <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-purple-50 text-purple-700 border border-purple-200 shrink-0">
-                  Mã: {displayCode}
+          {isAllSelected ? (
+            <span className="text-slate-700 font-medium truncate">{allLabel}</span>
+          ) : selectedContract ? (
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="font-mono font-bold text-slate-800 shrink-0">
+                {selectedContract.contract_no || selectedContract.code}
+              </span>
+              {selectedContract.project_id && (
+                <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-mono font-bold shrink-0">
+                  {selectedContract.project_id}
                 </span>
               )}
-              {displayName && (
-                <span className="shrink-0 text-xs text-slate-500 truncate hidden sm:inline">
-                  — {displayName}
-                </span>
-              )}
+              <span className="text-xs text-slate-500 truncate">
+                {selectedContract.description || selectedContract.service || ""}
+              </span>
             </div>
+          ) : value ? (
+            <span className="font-mono font-bold text-slate-800 truncate">{value}</span>
           ) : (
-            <span className="text-slate-400 truncate text-xs sm:text-sm">{placeholder}</span>
+            <span className="text-slate-400 truncate">
+              {loading ? "Đang tải danh sách hợp đồng..." : placeholder}
+            </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 ml-1">
-          {isLoading && <Loader2 size={13} className="animate-spin text-slate-400" />}
-
-          {allowClear && !disabled && displayText && (!allowAll || !isAllSelected) && (
+        <div className="flex items-center gap-1 shrink-0">
+          {(loading || loadingAll) && <Loader2 size={14} className="animate-spin text-blue-500" />}
+          {allowClear && !isAllSelected && (selectedContract || value) && !disabled && (
             <span
               role="button"
               tabIndex={0}
               onClick={handleClear}
-              className="p-1 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 transition cursor-pointer"
-              title="Xóa lựa chọn"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") handleClear(e as any);
+              }}
+              className="p-0.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+              title="Bỏ chọn hợp đồng"
             >
-              <X size={13} />
+              <X size={14} />
             </span>
           )}
-
           <ChevronDown
-            size={14}
-            className={`text-slate-400 transition-transform duration-200 ${
-              isOpen ? "rotate-180" : ""
-            }`}
+            size={15}
+            className={`text-slate-400 transition-transform ${isOpen ? "rotate-180" : ""}`}
           />
         </div>
       </button>
 
-      {/* Dropdown Menu */}
-      {isOpen && (
-        <div
-          style={
-            dropdownPosition === "fixed" && dropdownRect
-              ? {
-                  position: "fixed",
-                  top: `${dropdownRect.bottom + 6}px`,
-                  left: `${Math.max(8, Math.min(dropdownRect.left, window.innerWidth - Math.max(dropdownRect.width, 390) - 8))}px`,
-                  width: `${Math.max(dropdownRect.width, 390)}px`,
-                  zIndex: 999999,
-                }
-              : undefined
-          }
-          className={`${
-            dropdownPosition === "absolute"
-              ? "absolute top-full left-0 right-0 mt-1.5 z-50 min-w-[340px]"
-              : ""
-          } bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150 flex flex-col max-h-96`}
-        >
-          {/* Header: Search Box & Tabs */}
-          <div className="p-2.5 border-b border-slate-100 bg-slate-50/80 space-y-2">
-            <div className="relative flex items-center">
-              <Search size={14} className="absolute left-2.5 text-slate-400 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm số HĐ, mã HĐ, tên HĐ, khách hàng..."
-                className="w-full bg-white border border-slate-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500 transition"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  <X size={12} />
-                </button>
+      {mounted &&
+        isOpen &&
+        dropdownRect &&
+        createPortal(
+          <div
+            ref={dropdownRef}
+            style={dropdownStyle}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[380px]"
+          >
+            {/* Search Bar + Scope Switcher */}
+            <div className="p-2.5 border-b border-slate-100 bg-slate-50/70 space-y-2 shrink-0">
+              <div className="relative">
+                <Search
+                  size={14}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm số HĐ, Project ID, nội dung, khách hàng, End User, AM..."
+                  className="w-full pl-8 pr-7 py-1.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              {hasCustomerFilter && (
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="inline-flex items-center bg-white border border-slate-200 rounded-lg p-0.5 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setScope("customer")}
+                      className={`px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${
+                        scope === "customer"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      Theo khách hàng ({customerList.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScope("all")}
+                      className={`px-2 py-0.5 rounded-md font-semibold transition cursor-pointer inline-flex items-center gap-1 ${
+                        scope === "all"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Globe size={11} />
+                      <span>Tất cả HĐ ({allList.length})</span>
+                    </button>
+                  </div>
+                  <span className="text-slate-400">
+                    Hiển thị {primaryList.length} kết quả
+                  </span>
+                </div>
               )}
             </div>
 
-            {/* Filter Tabs: Còn hạn vs Tất cả */}
-            <div className="flex items-center gap-1.5 p-0.5 bg-slate-200/60 rounded-xl text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setFilterMode("valid")}
-                className={`flex-1 py-1 px-2 rounded-lg text-center transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                  filterMode === "valid"
-                    ? "bg-white text-emerald-700 shadow-xs font-bold"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <span>Hợp đồng còn hạn</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                    filterMode === "valid"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-slate-300/60 text-slate-700"
+            {/* Results List */}
+            <div className="overflow-y-auto p-1.5 space-y-1 flex-1">
+              {allowAll && !searchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer border ${
+                    isAllSelected
+                      ? "bg-blue-50/90 border-blue-200 text-blue-700"
+                      : "border-transparent text-slate-700 hover:bg-slate-50"
                   }`}
                 >
-                  {validContracts.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterMode("all")}
-                className={`flex-1 py-1 px-2 rounded-lg text-center transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                  filterMode === "all"
-                    ? "bg-white text-teal-800 shadow-xs font-bold"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <span>Tất cả hợp đồng</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                    filterMode === "all"
-                      ? "bg-teal-100 text-teal-800"
-                      : "bg-slate-300/60 text-slate-700"
-                  }`}
-                >
-                  {internalContracts.length}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* List Options */}
-          <div className="overflow-y-auto flex-1 p-1 space-y-0.5 custom-scrollbar">
-            {/* Allow All Option */}
-            {allowAll && !searchQuery.trim() && (
-              <button
-                type="button"
-                onClick={() => handleSelect(null, true)}
-                className={`w-full text-left p-2 rounded-xl text-xs transition flex items-center justify-between cursor-pointer border ${
-                  isAllSelected
-                    ? "bg-teal-50 border-teal-200 text-teal-900 font-semibold"
-                    : "hover:bg-slate-50 border-transparent text-slate-700 font-medium"
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <div className="w-5 h-5 rounded-md bg-teal-100/60 text-teal-700 flex items-center justify-center font-bold text-[10px]">
-                    All
-                  </div>
                   <span>{allLabel}</span>
-                </div>
-                {isAllSelected && <Check size={14} className="text-teal-600 shrink-0" />}
-              </button>
-            )}
+                  {isAllSelected && <Check size={14} className="text-blue-600" />}
+                </button>
+              )}
 
-            {filteredContracts.length === 0 ? (
-              <div className="py-8 text-center px-4 text-xs text-slate-400">
-                {isLoading ? (
-                  <div className="flex items-center justify-center gap-2">
-                    <Loader2 size={16} className="animate-spin text-teal-600" />
-                    <span>Đang tải danh sách hợp đồng...</span>
-                  </div>
-                ) : filterMode === "valid" ? (
-                  <div>
-                    <p className="font-medium text-slate-600 mb-1">Không có hợp đồng còn hạn nào</p>
+              {loading || (scope === "all" && loadingAll && allList.length === 0) ? (
+                <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                  <Loader2 size={14} className="animate-spin text-blue-500" />
+                  <span>Đang tải hợp đồng...</span>
+                </div>
+              ) : primaryList.length === 0 && extraGlobalMatches.length === 0 ? (
+                <div className="py-8 px-4 text-center space-y-2">
+                  <p className="text-xs text-slate-500">
+                    Không tìm thấy hợp đồng phù hợp
+                    {searchQuery ? ` với "${searchQuery}"` : ""}.
+                  </p>
+                  {hasCustomerFilter && scope === "customer" && allList.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setFilterMode("all")}
-                      className="text-teal-600 underline text-[11px] hover:text-teal-800 cursor-pointer"
+                      onClick={() => setScope("all")}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold transition cursor-pointer"
                     >
-                      Bấm để xem tất cả hợp đồng ({internalContracts.length})
+                      <Globe size={12} />
+                      <span>Tìm trong tất cả {allList.length} hợp đồng</span>
                     </button>
-                  </div>
-                ) : (
-                  <span>Không tìm thấy hợp đồng nào phù hợp</span>
-                )}
-              </div>
-            ) : (
-              filteredContracts.map((c) => {
-                const contractNo = c.contract_no || c.code || "";
-                const contractCode = (c.project_id && c.project_id !== contractNo) ? c.project_id : (c.code && c.code !== contractNo ? c.code : "");
-                const contractName = c.name || (c as any).description || (c as any).service || "";
-                const isValid = isContractValid(c);
-                const isSelected = selectedContract?.id === c.id || (contractNo && value === contractNo);
+                  )}
+                </div>
+              ) : (
+                <>
+                  {primaryList.map(renderContractRow)}
 
-                return (
-                  <button
-                    key={c.id || contractNo}
-                    type="button"
-                    onClick={() => handleSelect(c)}
-                    className={`w-full text-left p-2.5 rounded-xl text-xs transition flex items-start justify-between gap-2.5 cursor-pointer border ${
-                      isSelected
-                        ? "bg-teal-50 border-teal-300 text-teal-950 font-medium shadow-xs"
-                        : "hover:bg-slate-50 text-slate-700 border-transparent"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      {/* Row 1: Số HĐ, Mã HĐ, Trạng thái hạn */}
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono font-bold text-[12px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                          {contractNo}
-                        </span>
-                        {contractCode && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-50 text-purple-700 border border-purple-200">
-                            Mã: {contractCode}
-                          </span>
-                        )}
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                            isValid
-                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                              : "bg-rose-50 text-rose-700 border-rose-200"
-                          }`}
-                        >
-                          {isValid ? "Còn hạn" : "Hết hạn"}
+                  {extraGlobalMatches.length > 0 && (
+                    <div className="pt-2 mt-2 border-t border-slate-200/80 space-y-1">
+                      <div className="px-2 py-1 text-[10.5px] font-bold uppercase tracking-wide text-amber-700 bg-amber-50 rounded-lg flex items-center gap-1.5">
+                        <Globe size={11} />
+                        <span>
+                          Tìm thấy thêm trong toàn bộ hợp đồng ({extraGlobalMatches.length})
                         </span>
                       </div>
-
-                      {/* Row 2: Tên hợp đồng */}
-                      <p className="text-xs text-slate-700 font-medium line-clamp-2" title={contractName}>
-                        {contractName || <span className="text-slate-400 italic">Chưa có tên hợp đồng</span>}
-                      </p>
-
-                      {/* Row 3: Khách hàng / Dịch vụ / Ngày hết hạn */}
-                      <div className="flex items-center gap-2 text-[10px] text-slate-400 flex-wrap">
-                        {(c.customer || c.customer_name) && (
-                          <span className="text-slate-500 truncate max-w-[150px]">
-                            KH: {c.customer || c.customer_name}
-                          </span>
-                        )}
-                        {(c.expiry_date || c.end_date) && (
-                          <span>Hạn: {c.expiry_date || c.end_date}</span>
-                        )}
-                      </div>
+                      {extraGlobalMatches.map(renderContractRow)}
                     </div>
-                    {isSelected && <Check size={15} className="text-teal-600 shrink-0 mt-1" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* Quick Footer */}
-          <div className="p-2 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between text-[11px] text-slate-400 px-3">
-            <span>
-              Hiển thị: <b>{filteredContracts.length}</b> / {internalContracts.length} hợp đồng
-            </span>
-            {value && (
-              <button
-                type="button"
-                onClick={handleClear}
-                className="text-red-500 hover:text-red-700 font-semibold cursor-pointer"
-              >
-                Xóa chọn
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+                  )}
+                </>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
