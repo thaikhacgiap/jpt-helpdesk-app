@@ -22,6 +22,44 @@ export interface AiChatTurn {
   content: string;
 }
 
+export interface AiTaskFieldSnapshot {
+  assignee?: string;
+  startDate?: string;
+  endDate?: string;
+  actualStartDate?: string;
+  actualEndDate?: string;
+  status?: string;
+  progress?: number;
+  notes?: string;
+}
+
+export interface AiProposedTaskChange {
+  taskId: string;
+  taskIndex?: string;
+  level: "phase" | "main" | "sub";
+  phase?: string;
+  title: string;
+  before: AiTaskFieldSnapshot;
+  after: AiTaskFieldSnapshot;
+  changedFields: string[];
+}
+
+export interface AiProposedAction {
+  id: string;
+  kind: "project_plan_update";
+  summary: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  planTarget: string; // "main" | subPlan.id
+  planName: string;
+  totalTasksInPlan: number;
+  affectedCount: number;
+  resolvedStaffNote?: string;
+  warnings?: string[];
+  changes: AiProposedTaskChange[];
+}
+
 const FALLBACK_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
@@ -1059,9 +1097,904 @@ const GEMINI_FUNCTION_DECLARATIONS = [
       },
     },
   },
+  {
+    name: "get_project_plan_tasks",
+    description:
+      "Xem chi tiết danh sách công việc trong bảng kế hoạch M-Plan hoặc S-Plan của một dự án (Phase, Main task, Subtask, người thực hiện, ngày bắt đầu/kết thúc kế hoạch và thực tế, trạng thái, tiến độ). Dùng khi cần kiểm tra cấu trúc kế hoạch trước khi cập nhật.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        project_query: {
+          type: "STRING",
+          description: "Mã dự án (VD: HN-PJ-1205) hoặc tên dự án. Bỏ trống nếu đang mở trực tiếp trang dự án.",
+        },
+        plan_target: {
+          type: "STRING",
+          description: "Bảng kế hoạch: 'main' / 'M-Plan' (mặc định) hoặc tên/ID bảng S-Plan.",
+        },
+        phase_filter: { type: "STRING", description: "Lọc theo tên Phase (tùy chọn)." },
+      },
+    },
+  },
+  {
+    name: "propose_project_plan_updates",
+    description:
+      "Tạo bản ĐỀ XUẤT CẬP NHẬT HÀNG LOẠT (Preview có nút Xác nhận áp dụng) trên bảng kế hoạch M-Plan hoặc S-Plan của dự án: gán/đổi người thực hiện (tự chuẩn hóa tên nhân sự từ bảng nhân sự), điền ngày bắt đầu/kết thúc, tự lập lịch ngày tuần tự (có thể bỏ qua Thứ 7/CN), dời lịch +/- N ngày, sao chép ngày kế hoạch sang ngày thực tế, cập nhật trạng thái/tiến độ/ghi chú, và tự tính lại min/max ngày cho task cha. KHÔNG tự ghi đè DB cho đến khi Admin bấm Xác nhận.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        project_query: {
+          type: "STRING",
+          description: "Mã dự án hoặc tên dự án cần cập nhật (bỏ trống nếu đang ở trang dự án đó).",
+        },
+        plan_target: {
+          type: "STRING",
+          description: "'main' hoặc 'M-Plan' (mặc định) hoặc tên/ID bảng S-Plan.",
+        },
+        scope_level: {
+          type: "STRING",
+          description:
+            "Phạm vi cấp độ task cần sửa: 'sub' (chỉ các task con/subtask), 'main' (chỉ các task chính), hoặc 'all_tasks' (tất cả task không phải dòng tiêu đề Phase). Mặc định 'all_tasks'.",
+        },
+        phase_filter: {
+          type: "STRING",
+          description: "Chỉ áp dụng cho các task thuộc Phase có tên chứa từ khóa này (tùy chọn).",
+        },
+        title_filter: {
+          type: "STRING",
+          description: "Chỉ áp dụng cho các task có tiêu đề chứa từ khóa này (tùy chọn).",
+        },
+        only_if_empty: {
+          type: "BOOLEAN",
+          description: "Nếu true, chỉ điền vào những trường hiện đang trống (không ghi đè giá trị đã có).",
+        },
+        set_assignee: {
+          type: "STRING",
+          description:
+            "Tên người thực hiện cần gán (có thể truyền tên ngắn/không dấu như 'Vuong Nguyễn' hoặc nhiều người cách nhau dấu phẩy — hệ thống tự khớp chính xác tên đầy đủ từ bảng Nhân sự).",
+        },
+        set_start_date: {
+          type: "STRING",
+          description: "Điền ngày bắt đầu kế hoạch cố định cho các task được chọn (YYYY-MM-DD hoặc DD/MM/YYYY).",
+        },
+        set_end_date: {
+          type: "STRING",
+          description: "Điền ngày kết thúc kế hoạch cố định cho các task được chọn (YYYY-MM-DD hoặc DD/MM/YYYY).",
+        },
+        set_actual_start_date: {
+          type: "STRING",
+          description: "Điền ngày bắt đầu thực tế (Bắt đầu TT) cố định (YYYY-MM-DD hoặc DD/MM/YYYY).",
+        },
+        set_actual_end_date: {
+          type: "STRING",
+          description: "Điền ngày kết thúc thực tế (Kết thúc TT) cố định (YYYY-MM-DD hoặc DD/MM/YYYY).",
+        },
+        auto_schedule_start_date: {
+          type: "STRING",
+          description:
+            "Tự động điền ngày bắt đầu/kết thúc tuần tự cho từng task được chọn, bắt đầu từ ngày này (YYYY-MM-DD hoặc DD/MM/YYYY).",
+        },
+        days_per_task: {
+          type: "INTEGER",
+          description: "Số ngày cho mỗi task khi dùng auto_schedule_start_date (mặc định 1 ngày).",
+        },
+        skip_weekends: {
+          type: "BOOLEAN",
+          description: "Khi dùng auto_schedule_start_date, có bỏ qua Thứ 7 & Chủ Nhật không (mặc định true).",
+        },
+        shift_days: {
+          type: "INTEGER",
+          description: "Dời lịch tất cả ngày hiện có thêm +/- số ngày (VD: 7 để lùi 1 tuần, -3 để đẩy sớm 3 ngày).",
+        },
+        shift_target: {
+          type: "STRING",
+          description: "Áp dụng dời lịch cho 'plan' (mặc định), 'actual', hoặc 'both'.",
+        },
+        copy_plan_dates_to_actual: {
+          type: "BOOLEAN",
+          description: "Sao chép ngày kế hoạch (startDate/endDate) sang ngày thực tế (actualStartDate/actualEndDate).",
+        },
+        set_status: {
+          type: "STRING",
+          description: "Cập nhật trạng thái: 'Todo' (Chưa bắt đầu), 'In Progress' (Đang làm), hoặc 'Completed' (Hoàn thành).",
+        },
+        set_progress: {
+          type: "INTEGER",
+          description: "Cập nhật phần trăm tiến độ (0 đến 100).",
+        },
+        set_notes: {
+          type: "STRING",
+          description: "Ghi đè nội dung ghi chú cho các task được chọn.",
+        },
+        append_notes: {
+          type: "STRING",
+          description: "Nối thêm ghi chú vào cuối ghi chú hiện có của các task được chọn.",
+        },
+        recalc_parent_dates: {
+          type: "BOOLEAN",
+          description: "Tự động tính lại min(Bắt đầu) / max(Kết thúc) cho Main task và Phase cha sau khi sửa ngày (mặc định true khi có thay đổi ngày).",
+        },
+        task_updates: {
+          type: "ARRAY",
+          description:
+            "Tùy chọn: danh sách cập nhật riêng lẻ từng task khi người dùng chỉ định ngày/người khác nhau cho từng dòng cụ thể.",
+          items: {
+            type: "OBJECT",
+            properties: {
+              task_id_or_title: { type: "STRING", description: "ID, STT (taskIndex) hoặc tiêu đề task cần sửa." },
+              assignee: { type: "STRING" },
+              start_date: { type: "STRING" },
+              end_date: { type: "STRING" },
+              actual_start_date: { type: "STRING" },
+              actual_end_date: { type: "STRING" },
+              status: { type: "STRING" },
+              progress: { type: "INTEGER" },
+              notes: { type: "STRING" },
+            },
+          },
+        },
+      },
+    },
+  },
 ];
 
-async function executeAgentTool(name: string, args: Record<string, any>) {
+// ============================================================================
+// SAFE PLAN PROPOSAL HELPERS (NEVER WRITES TO DB — COMPUTES EXACT DIFF)
+// ============================================================================
+
+function detectTaskLevel(t: ProjectTask): "phase" | "main" | "sub" {
+  if (t.level === "phase" || t.isHeader) return "phase";
+  if (t.level === "sub" || t.level === "child") return "sub";
+  if (t.level === "main") return "main";
+  const idx = String(t.taskIndex || "").trim();
+  if (/^phase\b/i.test(idx) || /^[IVXLCDM]+\.?$/i.test(idx)) return "phase";
+  const dots = (idx.match(/\./g) || []).length;
+  if (dots >= 2) return "sub";
+  return "main";
+}
+
+function normalizeIsoDateInput(raw?: string | null): string {
+  if (!raw) return "";
+  const s = String(raw).trim();
+  if (!s) return "";
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+  }
+  const vn = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (vn) {
+    return `${vn[3]}-${vn[2].padStart(2, "0")}-${vn[1].padStart(2, "0")}`;
+  }
+  return "";
+}
+
+function isoToLocalDate(iso: string): Date | null {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function localDateToIso(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function moveToNextWorkday(d: Date, skipWeekends: boolean): Date {
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  if (!skipWeekends) return next;
+  while (next.getDay() === 0 || next.getDay() === 6) {
+    next.setDate(next.getDate() + 1);
+  }
+  return next;
+}
+
+function addDurationDays(start: Date, durationDays: number, skipWeekends: boolean): Date {
+  const d = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  let remaining = Math.max(1, durationDays) - 1;
+  while (remaining > 0) {
+    d.setDate(d.getDate() + 1);
+    if (!skipWeekends || (d.getDay() !== 0 && d.getDay() !== 6)) {
+      remaining--;
+    }
+  }
+  return d;
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const clean = normalizeIsoDateInput(iso);
+  if (!clean) return "";
+  const d = isoToLocalDate(clean);
+  if (!d) return "";
+  d.setDate(d.getDate() + deltaDays);
+  return localDateToIso(d);
+}
+
+function normalizeTaskStatusInput(raw?: string | null): ProjectTask["status"] | undefined {
+  if (!raw) return undefined;
+  const n = normalizeText(raw);
+  if (n.includes("hoan thanh") || n === "completed" || n === "done") return "Completed";
+  if (n.includes("dang lam") || n.includes("dang thuc hien") || n === "in progress") return "In Progress";
+  if (n.includes("chua") || n === "todo" || n === "not started") return "Todo";
+  return undefined;
+}
+
+async function resolveStaffNamesAgainstDb(rawInput: string): Promise<{
+  resolved: string;
+  notes: string[];
+  warnings: string[];
+}> {
+  const parts = rawInput
+    .split(/[,;\n/&+]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { resolved: "", notes: [], warnings: [] };
+
+  const { data: staffRows } = await supabase
+    .from("nhan_su")
+    .select("ten_nhan_su, bo_phan, email");
+
+  const staffNames: string[] = (staffRows || [])
+    .map((r: any) => String(r.ten_nhan_su || "").trim())
+    .filter(Boolean);
+
+  const resolvedList: string[] = [];
+  const notes: string[] = [];
+  const warnings: string[] = [];
+
+  for (const part of parts) {
+    const qNorm = normalizeText(part);
+    const qTokens = qNorm.split(" ").filter(Boolean);
+
+    let bestName = "";
+    let bestScore = 0;
+    const closeCandidates: string[] = [];
+
+    for (const fullName of staffNames) {
+      const fNorm = normalizeText(fullName);
+      if (fNorm === qNorm) {
+        bestName = fullName;
+        bestScore = 100;
+        break;
+      }
+      const fTokens = fNorm.split(" ").filter(Boolean);
+      const lastToken = fTokens[fTokens.length - 1] || "";
+
+      // Check if every query token appears as a whole word in the staff name (handles reversed order like "Vuong Nguyễn" -> "Nguyễn Võ Mộng Vương")
+      const allTokensMatched =
+        qTokens.length > 0 && qTokens.every((qt) => fTokens.includes(qt));
+
+      let score = 0;
+      if (allTokensMatched) {
+        score = 80 + Math.round((qTokens.length / Math.max(1, fTokens.length)) * 15);
+        if (qTokens.includes(lastToken)) score += 4; // Bonus if given name matches
+      } else if (fNorm.includes(qNorm) && qNorm.length >= 3) {
+        score = 65;
+      }
+
+      if (score >= 80) {
+        closeCandidates.push(fullName);
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestName = fullName;
+      }
+    }
+
+    if (bestName && bestScore >= 65) {
+      resolvedList.push(bestName);
+      if (bestName.toLowerCase() !== part.toLowerCase()) {
+        notes.push(`"${part}" → ${bestName}`);
+      }
+      if (closeCandidates.length > 1 && bestScore < 100) {
+        warnings.push(
+          `Tên "${part}" khớp nhiều nhân sự (${closeCandidates.join(", ")}), hệ thống đang chọn "${bestName}".`
+        );
+      }
+    } else {
+      resolvedList.push(part);
+      warnings.push(`Không tìm thấy nhân sự "${part}" trong bảng Danh sách Nhân sự, giữ nguyên tên gốc.`);
+    }
+  }
+
+  return {
+    resolved: Array.from(new Set(resolvedList)).join(", "),
+    notes,
+    warnings,
+  };
+}
+
+async function findProjectForAction(projectQuery?: string, currentPath?: string) {
+  const { data: rows, error } = await supabase.from("projects").select("*");
+  if (error || !rows || rows.length === 0) {
+    return { project: null, error: "Không tải được danh sách dự án trên hệ thống." };
+  }
+  const projects = rows.map(fromDbProject);
+
+  const routeMatch = (currentPath || "").match(/^\/projects\/([^/?#]+)/);
+  const routeProjectId = routeMatch ? routeMatch[1] : "";
+
+  const q = normalizeText(projectQuery);
+  if (!q) {
+    if (routeProjectId) {
+      const byRoute = projects.find((p) => p.id === routeProjectId);
+      if (byRoute) return { project: byRoute, error: null };
+    }
+    return {
+      project: null,
+      error: "Chưa rõ dự án nào cần cập nhật. Vui lòng nêu tên hoặc mã dự án (VD: HN-PJ-1205).",
+    };
+  }
+
+  // Score projects by code, id, name, customer, contract
+  const qTokens = q.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+  let bestProj: (typeof projects)[number] | null = null;
+  let bestScore = 0;
+
+  for (const p of projects) {
+    const codeNorm = normalizeText(p.code);
+    const nameNorm = normalizeText(p.name);
+    const combined = `${codeNorm} ${nameNorm} ${normalizeText(p.customer)} ${normalizeText(p.contractNo)}`;
+
+    let score = 0;
+    if (p.id === projectQuery?.trim() || codeNorm === q) {
+      score = 100;
+    } else if (nameNorm === q) {
+      score = 98;
+    } else if (nameNorm.includes(q) || q.includes(nameNorm)) {
+      score = 90;
+    } else if (combined.includes(q)) {
+      score = 80;
+    } else if (qTokens.length > 0) {
+      const matched = qTokens.filter((tok) => combined.includes(tok)).length;
+      const ratio = matched / qTokens.length;
+      if (ratio >= 0.45) {
+        score = Math.round(40 + ratio * 45);
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestProj = p;
+    }
+  }
+
+  if (!bestProj || bestScore < 45) {
+    const available = projects.slice(0, 8).map((p) => `${p.code} (${p.name})`).join("; ");
+    return {
+      project: null,
+      error: `Không tìm thấy dự án khớp với "${projectQuery}". Các dự án hiện có: ${available}.`,
+    };
+  }
+
+  return { project: bestProj, error: null };
+}
+
+function resolveTargetPlan(project: ReturnType<typeof fromDbProject>, planTargetRaw?: string) {
+  const raw = (planTargetRaw || "main").trim();
+  const norm = normalizeText(raw);
+  if (
+    !norm ||
+    norm === "main" ||
+    norm === "m-plan" ||
+    norm === "mplan" ||
+    norm === "m plan" ||
+    norm.includes("ke hoach chinh") ||
+    norm === normalizeText(project.mainPlanName || "M-Plan")
+  ) {
+    return {
+      planId: "main",
+      planName: project.mainPlanName || "M-Plan",
+      tasks: [...(project.plan || [])],
+    };
+  }
+
+  const sub = (project.subPlans || []).find(
+    (sp) =>
+      sp.id === raw ||
+      normalizeText(sp.name) === norm ||
+      normalizeText(sp.name).includes(norm)
+  );
+  if (sub) {
+    return {
+      planId: sub.id,
+      planName: sub.name,
+      tasks: [...(sub.tasks || [])],
+    };
+  }
+
+  // Fallback to main if user just wrote "kế hoạch"
+  if (norm.includes("ke hoach") || norm.includes("plan")) {
+    return {
+      planId: "main",
+      planName: project.mainPlanName || "M-Plan",
+      tasks: [...(project.plan || [])],
+    };
+  }
+
+  return null;
+}
+
+async function toolGetProjectPlanTasks(
+  args: { project_query?: string; plan_target?: string; phase_filter?: string },
+  ctx: { currentPath?: string }
+) {
+  const { project, error } = await findProjectForAction(args.project_query, ctx.currentPath);
+  if (!project) return { error };
+
+  const target = resolveTargetPlan(project, args.plan_target);
+  if (!target) {
+    return {
+      error: `Không tìm thấy bảng kế hoạch "${args.plan_target}" trong dự án ${project.code}. Các bảng hiện có: ${project.mainPlanName || "M-Plan"}${(project.subPlans || []).length ? ", " + (project.subPlans || []).map((s) => s.name).join(", ") : ""}.`,
+    };
+  }
+
+  const phaseQ = normalizeText(args.phase_filter);
+  let currentPhase = "";
+  const items = target.tasks
+    .map((t) => {
+      const lvl = detectTaskLevel(t);
+      if (lvl === "phase") currentPhase = t.title;
+      const phase = t.phase || currentPhase;
+      return {
+        id: t.id,
+        index: t.taskIndex || "",
+        level: lvl,
+        phase,
+        title: t.title,
+        assignee: t.assignee || "",
+        startDate: t.startDate || "",
+        endDate: t.endDate || "",
+        actualStartDate: t.actualStartDate || "",
+        actualEndDate: t.actualEndDate || "",
+        status: t.status || "Todo",
+        progress: Number(t.progress) || 0,
+      };
+    })
+    .filter((item) => !phaseQ || normalizeText(item.phase).includes(phaseQ));
+
+  return {
+    project_id: project.id,
+    project_code: project.code,
+    project_name: project.name,
+    link: `/projects/${project.id}`,
+    plan_name: target.planName,
+    total_tasks: target.tasks.length,
+    sub_count: items.filter((i) => i.level === "sub").length,
+    main_count: items.filter((i) => i.level === "main").length,
+    phase_count: items.filter((i) => i.level === "phase").length,
+    tasks: items.slice(0, 80),
+  };
+}
+
+function recalculateParentTaskDates(tasks: ProjectTask[]): void {
+  const levels = tasks.map((t) => detectTaskLevel(t));
+
+  // Pass 1: Roll up sub tasks -> main task
+  for (let i = 0; i < tasks.length; i++) {
+    if (levels[i] !== "main") continue;
+    const planStarts: string[] = [];
+    const planEnds: string[] = [];
+    const actStarts: string[] = [];
+    const actEnds: string[] = [];
+
+    for (let j = i + 1; j < tasks.length; j++) {
+      if (levels[j] === "phase" || levels[j] === "main") break;
+      const child = tasks[j];
+      const s = normalizeIsoDateInput(child.startDate);
+      const e = normalizeIsoDateInput(child.endDate);
+      const as = normalizeIsoDateInput(child.actualStartDate);
+      const ae = normalizeIsoDateInput(child.actualEndDate);
+      if (s) planStarts.push(s);
+      if (e) planEnds.push(e);
+      if (as) actStarts.push(as);
+      if (ae) actEnds.push(ae);
+    }
+
+    if (planStarts.length > 0) tasks[i].startDate = planStarts.sort()[0];
+    if (planEnds.length > 0) tasks[i].endDate = planEnds.sort()[planEnds.length - 1];
+    if (actStarts.length > 0) tasks[i].actualStartDate = actStarts.sort()[0];
+    if (actEnds.length > 0) tasks[i].actualEndDate = actEnds.sort()[actEnds.length - 1];
+  }
+
+  // Pass 2: Roll up main/sub tasks -> phase header
+  for (let i = 0; i < tasks.length; i++) {
+    if (levels[i] !== "phase") continue;
+    const planStarts: string[] = [];
+    const planEnds: string[] = [];
+    const actStarts: string[] = [];
+    const actEnds: string[] = [];
+
+    for (let j = i + 1; j < tasks.length; j++) {
+      if (levels[j] === "phase") break;
+      const child = tasks[j];
+      const s = normalizeIsoDateInput(child.startDate);
+      const e = normalizeIsoDateInput(child.endDate);
+      const as = normalizeIsoDateInput(child.actualStartDate);
+      const ae = normalizeIsoDateInput(child.actualEndDate);
+      if (s) planStarts.push(s);
+      if (e) planEnds.push(e);
+      if (as) actStarts.push(as);
+      if (ae) actEnds.push(ae);
+    }
+
+    if (planStarts.length > 0) tasks[i].startDate = planStarts.sort()[0];
+    if (planEnds.length > 0) tasks[i].endDate = planEnds.sort()[planEnds.length - 1];
+    if (actStarts.length > 0) tasks[i].actualStartDate = actStarts.sort()[0];
+    if (actEnds.length > 0) tasks[i].actualEndDate = actEnds.sort()[actEnds.length - 1];
+  }
+}
+
+async function toolProposeProjectPlanUpdates(
+  args: Record<string, any>,
+  ctx: { currentPath?: string; proposedActions: AiProposedAction[] }
+) {
+  const { project, error } = await findProjectForAction(args.project_query, ctx.currentPath);
+  if (!project) return { error };
+
+  const target = resolveTargetPlan(project, args.plan_target);
+  if (!target) {
+    return {
+      error: `Không tìm thấy bảng kế hoạch "${args.plan_target}" trong dự án ${project.code}.`,
+    };
+  }
+
+  if (target.tasks.length === 0) {
+    return {
+      error: `Bảng ${target.planName} của dự án ${project.code} (${project.name}) hiện chưa có công việc nào.`,
+    };
+  }
+
+  const warnings: string[] = [];
+  const staffResolutionNotes: string[] = [];
+
+  // Resolve bulk set_assignee if provided
+  let resolvedBulkAssignee = "";
+  if (args.set_assignee && String(args.set_assignee).trim()) {
+    const res = await resolveStaffNamesAgainstDb(String(args.set_assignee).trim());
+    resolvedBulkAssignee = res.resolved;
+    staffResolutionNotes.push(...res.notes);
+    warnings.push(...res.warnings);
+  }
+
+  // Deep clone tasks to compute exact before/after diff
+  const originalTasks = target.tasks.map((t) => ({ ...t }));
+  const nextTasks = target.tasks.map((t) => ({ ...t }));
+  const levels = originalTasks.map((t) => detectTaskLevel(t));
+
+  // Track effective phase per row
+  const rowPhases: string[] = [];
+  let runningPhase = "";
+  for (let i = 0; i < originalTasks.length; i++) {
+    if (levels[i] === "phase") runningPhase = originalTasks[i].title;
+    rowPhases.push(originalTasks[i].phase || runningPhase);
+  }
+
+  const scopeLevelRaw = normalizeText(args.scope_level || "all_tasks");
+  const scopeLevel: "sub" | "main" | "all_tasks" =
+    scopeLevelRaw === "sub" || scopeLevelRaw === "subtask" || scopeLevelRaw === "child"
+      ? "sub"
+      : scopeLevelRaw === "main"
+      ? "main"
+      : "all_tasks";
+
+  const phaseQ = normalizeText(args.phase_filter);
+  const titleQ = normalizeText(args.title_filter);
+  const onlyIfEmpty = Boolean(args.only_if_empty);
+
+  const hasPerTaskUpdates = Array.isArray(args.task_updates) && args.task_updates.length > 0;
+  const setStart = normalizeIsoDateInput(args.set_start_date);
+  const setEnd = normalizeIsoDateInput(args.set_end_date);
+  const setActStart = normalizeIsoDateInput(args.set_actual_start_date);
+  const setActEnd = normalizeIsoDateInput(args.set_actual_end_date);
+  const autoSchedStart = normalizeIsoDateInput(args.auto_schedule_start_date);
+  const daysPerTask = Math.max(1, Number(args.days_per_task) || 1);
+  const skipWeekends = args.skip_weekends !== false;
+  const shiftDays = Number(args.shift_days) || 0;
+  const shiftTarget = normalizeText(args.shift_target || "plan");
+  const copyPlanToActual = Boolean(args.copy_plan_dates_to_actual);
+  const setStatus = normalizeTaskStatusInput(args.set_status);
+  const hasSetProgress =
+    args.set_progress !== undefined && args.set_progress !== null && !isNaN(Number(args.set_progress));
+  const setProgressVal = hasSetProgress
+    ? Math.max(0, Math.min(100, Math.round(Number(args.set_progress))))
+    : undefined;
+  const setNotes = args.set_notes !== undefined && args.set_notes !== null ? String(args.set_notes) : undefined;
+  const appendNotes =
+    args.append_notes !== undefined && args.append_notes !== null ? String(args.append_notes).trim() : "";
+
+  const hasBulkOperation = Boolean(
+    resolvedBulkAssignee ||
+      setStart ||
+      setEnd ||
+      setActStart ||
+      setActEnd ||
+      autoSchedStart ||
+      shiftDays !== 0 ||
+      copyPlanToActual ||
+      setStatus ||
+      hasSetProgress ||
+      setNotes !== undefined ||
+      appendNotes
+  );
+
+  // 1. Apply bulk operations to matching rows
+  let cursorDate = autoSchedStart ? isoToLocalDate(autoSchedStart) : null;
+  if (cursorDate) cursorDate = moveToNextWorkday(cursorDate, skipWeekends);
+
+  if (hasBulkOperation) {
+    for (let i = 0; i < nextTasks.length; i++) {
+      const lvl = levels[i];
+      if (lvl === "phase") continue;
+      if (scopeLevel === "sub" && lvl !== "sub") continue;
+      if (scopeLevel === "main" && lvl !== "main") continue;
+      if (phaseQ && !normalizeText(rowPhases[i]).includes(phaseQ)) continue;
+      if (titleQ && !normalizeText(nextTasks[i].title).includes(titleQ)) continue;
+
+      const t = nextTasks[i];
+
+      if (resolvedBulkAssignee) {
+        if (!onlyIfEmpty || !(t.assignee || "").trim()) {
+          t.assignee = resolvedBulkAssignee;
+        }
+      }
+
+      if (setStart && (!onlyIfEmpty || !(t.startDate || "").trim())) {
+        t.startDate = setStart;
+      }
+      if (setEnd && (!onlyIfEmpty || !(t.endDate || "").trim())) {
+        t.endDate = setEnd;
+      }
+      if (setActStart && (!onlyIfEmpty || !(t.actualStartDate || "").trim())) {
+        t.actualStartDate = setActStart;
+      }
+      if (setActEnd && (!onlyIfEmpty || !(t.actualEndDate || "").trim())) {
+        t.actualEndDate = setActEnd;
+      }
+
+      if (cursorDate) {
+        const shouldFillS = !onlyIfEmpty || !(t.startDate || "").trim();
+        const shouldFillE = !onlyIfEmpty || !(t.endDate || "").trim();
+        if (shouldFillS || shouldFillE) {
+          const sDate = moveToNextWorkday(cursorDate, skipWeekends);
+          const eDate = addDurationDays(sDate, daysPerTask, skipWeekends);
+          if (shouldFillS) t.startDate = localDateToIso(sDate);
+          if (shouldFillE) t.endDate = localDateToIso(eDate);
+          const nextCursor = new Date(eDate.getFullYear(), eDate.getMonth(), eDate.getDate() + 1);
+          cursorDate = moveToNextWorkday(nextCursor, skipWeekends);
+        }
+      }
+
+      if (shiftDays !== 0) {
+        if (shiftTarget === "plan" || shiftTarget === "both") {
+          if (t.startDate) t.startDate = shiftIsoDate(t.startDate, shiftDays);
+          if (t.endDate) t.endDate = shiftIsoDate(t.endDate, shiftDays);
+        }
+        if (shiftTarget === "actual" || shiftTarget === "both") {
+          if (t.actualStartDate) t.actualStartDate = shiftIsoDate(t.actualStartDate, shiftDays);
+          if (t.actualEndDate) t.actualEndDate = shiftIsoDate(t.actualEndDate, shiftDays);
+        }
+      }
+
+      if (copyPlanToActual) {
+        if (t.startDate && (!onlyIfEmpty || !(t.actualStartDate || "").trim())) {
+          t.actualStartDate = normalizeIsoDateInput(t.startDate) || t.startDate;
+        }
+        if (t.endDate && (!onlyIfEmpty || !(t.actualEndDate || "").trim())) {
+          t.actualEndDate = normalizeIsoDateInput(t.endDate) || t.endDate;
+        }
+      }
+
+      if (setStatus) {
+        t.status = setStatus;
+        if (setStatus === "Completed" && !hasSetProgress) t.progress = 100;
+        if (setStatus === "Todo" && !hasSetProgress) t.progress = 0;
+      }
+      if (setProgressVal !== undefined) {
+        t.progress = setProgressVal;
+        if (!setStatus) {
+          t.status = setProgressVal >= 100 ? "Completed" : setProgressVal > 0 ? "In Progress" : "Todo";
+        }
+      }
+      if (setNotes !== undefined) {
+        if (!onlyIfEmpty || !(t.notes || "").trim()) {
+          t.notes = setNotes;
+        }
+      }
+      if (appendNotes) {
+        const cur = (t.notes || "").trim();
+        t.notes = cur ? `${cur}; ${appendNotes}` : appendNotes;
+      }
+    }
+  }
+
+  // 2. Apply explicit per-task updates if provided
+  if (hasPerTaskUpdates) {
+    for (const upd of args.task_updates) {
+      if (!upd || !upd.task_id_or_title) continue;
+      const keyRaw = String(upd.task_id_or_title).trim();
+      const keyNorm = normalizeText(keyRaw);
+      const idx = nextTasks.findIndex(
+        (t) =>
+          t.id === keyRaw ||
+          (t.taskIndex && normalizeText(t.taskIndex) === keyNorm) ||
+          normalizeText(t.title) === keyNorm ||
+          normalizeText(t.title).includes(keyNorm)
+      );
+      if (idx < 0) {
+        warnings.push(`Không tìm thấy công việc "${keyRaw}" trong ${target.planName}.`);
+        continue;
+      }
+      const t = nextTasks[idx];
+      if (upd.assignee !== undefined && String(upd.assignee).trim()) {
+        const r = await resolveStaffNamesAgainstDb(String(upd.assignee).trim());
+        t.assignee = r.resolved;
+        staffResolutionNotes.push(...r.notes);
+        warnings.push(...r.warnings);
+      }
+      if (upd.start_date) t.startDate = normalizeIsoDateInput(upd.start_date) || t.startDate;
+      if (upd.end_date) t.endDate = normalizeIsoDateInput(upd.end_date) || t.endDate;
+      if (upd.actual_start_date) {
+        t.actualStartDate = normalizeIsoDateInput(upd.actual_start_date) || t.actualStartDate;
+      }
+      if (upd.actual_end_date) {
+        t.actualEndDate = normalizeIsoDateInput(upd.actual_end_date) || t.actualEndDate;
+      }
+      const st = normalizeTaskStatusInput(upd.status);
+      if (st) {
+        t.status = st;
+        if (st === "Completed" && upd.progress === undefined) t.progress = 100;
+        if (st === "Todo" && upd.progress === undefined) t.progress = 0;
+      }
+      if (upd.progress !== undefined && !isNaN(Number(upd.progress))) {
+        const pr = Math.max(0, Math.min(100, Math.round(Number(upd.progress))));
+        t.progress = pr;
+        if (!st) t.status = pr >= 100 ? "Completed" : pr > 0 ? "In Progress" : "Todo";
+      }
+      if (upd.notes !== undefined) t.notes = String(upd.notes);
+    }
+  }
+
+  // 3. Auto-recalculate parent main/phase min/max dates when dates were modified
+  const anyDateOp = Boolean(
+    setStart ||
+      setEnd ||
+      setActStart ||
+      setActEnd ||
+      autoSchedStart ||
+      shiftDays !== 0 ||
+      copyPlanToActual ||
+      (hasPerTaskUpdates &&
+        args.task_updates.some(
+          (u: any) => u?.start_date || u?.end_date || u?.actual_start_date || u?.actual_end_date
+        ))
+  );
+  if (anyDateOp && args.recalc_parent_dates !== false) {
+    recalculateParentTaskDates(nextTasks);
+  }
+
+  // 4. Compute exact row-by-row diff
+  const changes: AiProposedTaskChange[] = [];
+  const fields: Array<keyof AiTaskFieldSnapshot> = [
+    "assignee",
+    "startDate",
+    "endDate",
+    "actualStartDate",
+    "actualEndDate",
+    "status",
+    "progress",
+    "notes",
+  ];
+
+  for (let i = 0; i < originalTasks.length; i++) {
+    const orig = originalTasks[i];
+    const next = nextTasks[i];
+    const changedFields: string[] = [];
+    const beforeSnap: AiTaskFieldSnapshot = {};
+    const afterSnap: AiTaskFieldSnapshot = {};
+
+    for (const f of fields) {
+      const ov = orig[f] ?? (f === "progress" ? 0 : "");
+      const nv = next[f] ?? (f === "progress" ? 0 : "");
+      if (String(ov).trim() !== String(nv).trim()) {
+        changedFields.push(f);
+        (beforeSnap as any)[f] = ov;
+        (afterSnap as any)[f] = nv;
+      }
+    }
+
+    if (changedFields.length > 0) {
+      changes.push({
+        taskId: orig.id,
+        taskIndex: orig.taskIndex,
+        level: levels[i],
+        phase: rowPhases[i],
+        title: orig.title,
+        before: beforeSnap,
+        after: afterSnap,
+        changedFields,
+      });
+    }
+  }
+
+  if (changes.length === 0) {
+    return {
+      project_code: project.code,
+      project_name: project.name,
+      plan_name: target.planName,
+      affected_count: 0,
+      message:
+        "Không có công việc nào thay đổi (các dòng phù hợp có thể đã có sẵn giá trị này hoặc không khớp bộ lọc).",
+      warnings,
+    };
+  }
+
+  // Build concise human summary
+  const summaryParts: string[] = [];
+  if (resolvedBulkAssignee) summaryParts.push(`Gán người thực hiện "${resolvedBulkAssignee}"`);
+  if (autoSchedStart) {
+    summaryParts.push(
+      `Điền lịch tuần tự từ ${autoSchedStart} (${daysPerTask} ngày/task${skipWeekends ? ", bỏ T7/CN" : ""})`
+    );
+  }
+  if (setStart || setEnd) summaryParts.push(`Điền ngày KH (${setStart || "…"} → ${setEnd || "…"})`);
+  if (setActStart || setActEnd) {
+    summaryParts.push(`Điền ngày TT (${setActStart || "…"} → ${setActEnd || "…"})`);
+  }
+  if (shiftDays !== 0) summaryParts.push(`Dời lịch ${shiftDays > 0 ? "+" : ""}${shiftDays} ngày`);
+  if (copyPlanToActual) summaryParts.push("Đồng bộ ngày KH → ngày TT");
+  if (setStatus) summaryParts.push(`Đổi trạng thái → ${setStatus}`);
+  if (setProgressVal !== undefined) summaryParts.push(`Tiến độ → ${setProgressVal}%`);
+  if (setNotes !== undefined || appendNotes) summaryParts.push("Cập nhật ghi chú");
+  if (summaryParts.length === 0) summaryParts.push("Cập nhật chi tiết công việc");
+
+  const action: AiProposedAction = {
+    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: "project_plan_update",
+    summary: `${summaryParts.join(" · ")} (${changes.length} dòng trên ${target.planName})`,
+    projectId: project.id,
+    projectCode: project.code,
+    projectName: project.name,
+    planTarget: target.planId,
+    planName: target.planName,
+    totalTasksInPlan: originalTasks.length,
+    affectedCount: changes.length,
+    resolvedStaffNote:
+      staffResolutionNotes.length > 0 ? Array.from(new Set(staffResolutionNotes)).join("; ") : undefined,
+    warnings: warnings.length > 0 ? Array.from(new Set(warnings)) : undefined,
+    changes,
+  };
+
+  ctx.proposedActions.push(action);
+
+  return {
+    proposal_created: true,
+    action_id: action.id,
+    project_code: project.code,
+    project_name: project.name,
+    link: `/projects/${project.id}`,
+    plan_name: target.planName,
+    affected_count: changes.length,
+    resolved_staff: action.resolvedStaffNote || resolvedBulkAssignee || undefined,
+    warnings: action.warnings,
+    sample_changes: changes.slice(0, 6).map((c) => ({
+      index: c.taskIndex,
+      level: c.level,
+      title: c.title,
+      after: c.after,
+    })),
+    instruction_for_model:
+      "Thẻ xem trước thay đổi (có nút Xác nhận áp dụng) đã được gửi kèm cho Admin. Hãy tóm tắt ngắn gọn dự án, bảng kế hoạch, số dòng sẽ cập nhật, nhân sự đã chuẩn hóa (nếu có) và nhắc Admin kiểm tra thẻ xem trước bên dưới rồi bấm 'Xác nhận áp dụng'.",
+  };
+}
+
+async function executeAgentTool(
+  name: string,
+  args: Record<string, any>,
+  ctx: { currentPath?: string; proposedActions: AiProposedAction[] }
+) {
   switch (name) {
     case "get_system_overview":
       return toolGetSystemOverview();
@@ -1075,6 +2008,10 @@ async function executeAgentTool(name: string, args: Record<string, any>) {
       return toolGetTeamWorkload(args || {});
     case "search_customers_and_contracts":
       return toolSearchCustomersAndContracts(args || {});
+    case "get_project_plan_tasks":
+      return toolGetProjectPlanTasks(args || {}, ctx);
+    case "propose_project_plan_updates":
+      return toolProposeProjectPlanUpdates(args || {}, ctx);
     default:
       return { error: `Unknown tool: ${name}` };
   }
@@ -1229,7 +2166,12 @@ export async function runAdminAiAgent(params: {
   userName: string;
   userEmail: string;
   currentPath?: string;
-}): Promise<{ reply: string; toolsUsed: string[]; modelUsed: string }> {
+}): Promise<{
+  reply: string;
+  toolsUsed: string[];
+  modelUsed: string;
+  proposedActions: AiProposedAction[];
+}> {
   const config = await loadServerAiAgentConfig();
   if (!config.enabled) {
     throw new Error("AI Agent đang tạm tắt trong cấu hình Admin.");
@@ -1242,14 +2184,15 @@ export async function runAdminAiAgent(params: {
 
   const todayStr = fmtDateVN(new Date());
   const systemInstruction = [
-    "Bạn là JPT AI Agent — trợ lý điều hành nội bộ dành riêng cho Admin của hệ thống JPT Helpdesk (Công ty CP Công nghệ JProTech).",
+    "Bạn là JPT AI Agent — trợ lý điều hành & thực thi nội bộ dành riêng cho Admin của hệ thống JPT Helpdesk (Công ty CP Công nghệ JProTech).",
     `Ngày hôm nay: ${todayStr}. Người đang hỏi: ${params.userName} (${params.userEmail}). Trang hiện tại: ${params.currentPath || "/dashboard"}.`,
     "Nguyên tắc bắt buộc:",
     "- Luôn trả lời bằng Tiếng Việt ngắn gọn, rõ ràng, chuyên nghiệp, đi thẳng vào số liệu.",
     "- BẮT BUỘC gọi các công cụ (tools) để lấy dữ liệu thật trước khi trả lời câu hỏi về Ticket, Dự án, Bảo trì, Hợp đồng, Khách hàng hoặc tải công việc nhân sự. Không bao giờ tự bịa số liệu.",
-    "- Khi nhắc tới Ticket, Dự án hoặc Bảo trì có trường `link`, hãy định dạng thành markdown link gọn gàng như `[TK-20261215-001](/tickets/...)` hoặc `[HN-PJ-1116](/projects/...)` để Admin bấm mở trực tiếp.",
-    "- Nếu kết quả trống, nói rõ không có bản ghi nào thỏa điều kiện.",
-    "- Bạn chỉ có quyền đọc dữ liệu (Read-only), không tự ý sửa/xóa dữ liệu hệ thống.",
+    "- Khi Admin yêu cầu THỰC THI / CẬP NHẬT trên bảng kế hoạch dự án (M-Plan / S-Plan) như: điền/đổi người thực hiện, điền ngày bắt đầu/kết thúc, lập lịch tuần tự, dời lịch, cập nhật trạng thái/tiến độ/ghi chú cho task con hoặc các phase → BẮT BUỘC gọi ngay tool `propose_project_plan_updates` để tạo bản Xem Trước có nút Xác nhận áp dụng. TUYỆT ĐỐI KHÔNG từ chối nói rằng mình chỉ có quyền Read-only đối với các tác vụ này.",
+    "- Khi nhắc tới 'task con' / 'subtask', đặt `scope_level: 'sub'`. Khi nhắc tới 'M-Plan', đặt `plan_target: 'main'`. Nếu Admin yêu cầu sửa từng dòng khác nhau mà chưa biết tên task cụ thể, hãy gọi `get_project_plan_tasks` trước rồi gọi `propose_project_plan_updates`.",
+    "- Khi nhắc tới Ticket, Dự án hoặc Bảo trì có trường `link`, hãy định dạng thành markdown link gọn gàng như `[TK-20261215-001](/tickets/...)` hoặc `[HN-PJ-1205](/projects/...)` để Admin bấm mở trực tiếp.",
+    "- Không bao giờ xóa dữ liệu hệ thống; mọi thao tác cập nhật kế hoạch đều đi qua bước Xem trước để Admin bấm Xác nhận.",
   ].join("\n");
 
   const recent = (params.messages || []).slice(-10);
@@ -1269,6 +2212,7 @@ export async function runAdminAiAgent(params: {
   let discoveredModelsLoaded = false;
   let activeModel = modelsToTry[0];
   const toolsUsed: string[] = [];
+  const proposedActions: AiProposedAction[] = [];
 
   for (let step = 0; step < 4; step++) {
     let response: { ok: boolean; status: number; data: any } | null = null;
@@ -1359,6 +2303,7 @@ export async function runAdminAiAgent(params: {
         reply: textReply || "Tôi chưa tổng hợp được câu trả lời. Anh vui lòng thử đặt câu hỏi cụ thể hơn.",
         toolsUsed: Array.from(new Set(toolsUsed)),
         modelUsed: activeModel,
+        proposedActions,
       };
     }
 
@@ -1368,14 +2313,17 @@ export async function runAdminAiAgent(params: {
       parts,
     });
 
-    // Execute all requested read-only tools in parallel
+    // Execute all requested tools in parallel (write-proposal tools never mutate DB)
     const toolResponseParts = await Promise.all(
       functionCalls.map(async (fc) => {
         const fnName = fc.functionCall.name;
         const fnArgs = fc.functionCall.args || {};
         toolsUsed.push(fnName);
         try {
-          const result = await executeAgentTool(fnName, fnArgs);
+          const result = await executeAgentTool(fnName, fnArgs, {
+            currentPath: params.currentPath,
+            proposedActions,
+          });
           return {
             functionResponse: {
               name: fnName,
@@ -1405,5 +2353,6 @@ export async function runAdminAiAgent(params: {
     reply: "Yêu cầu cần quá nhiều bước tra cứu. Anh vui lòng thu hẹp phạm vi câu hỏi (VD: nêu rõ tên khách hàng, dự án hoặc phòng ban).",
     toolsUsed: Array.from(new Set(toolsUsed)),
     modelUsed: activeModel,
+    proposedActions,
   };
 }

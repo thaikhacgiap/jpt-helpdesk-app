@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { UserSession } from "@/lib/auth-operations";
 import { fetchProjects, Project, ProjectTask } from "@/lib/project-operations";
+import type { AiProposedAction } from "@/lib/ai-agent-server";
 import {
   AlertTriangle,
   Bot,
@@ -40,8 +41,16 @@ interface ChatMessage {
   content: string;
   toolsUsed?: string[];
   modelUsed?: string;
+  proposedActions?: AiProposedAction[];
   isError?: boolean;
 }
+
+type ActionExecutionState = {
+  status: "pending" | "applying" | "applied" | "cancelled" | "error";
+  updatedCount?: number;
+  error?: string;
+  expanded?: boolean;
+};
 
 interface AdminAiConfigState {
   loaded: boolean;
@@ -64,14 +73,27 @@ const TOOL_LABELS: Record<string, string> = {
   search_maintenance: "Tra cứu Bảo trì",
   get_team_workload: "Tải công việc Team",
   search_customers_and_contracts: "Khách hàng & Hợp đồng",
+  get_project_plan_tasks: "Đọc bảng Kế hoạch",
+  propose_project_plan_updates: "Đề xuất cập nhật Kế hoạch",
+};
+
+const FIELD_LABELS: Record<string, string> = {
+  assignee: "Người TH",
+  startDate: "BĐ KH",
+  endDate: "KT KH",
+  actualStartDate: "BĐ TT",
+  actualEndDate: "KT TT",
+  status: "Trạng thái",
+  progress: "Tiến độ",
+  notes: "Ghi chú",
 };
 
 const QUICK_PROMPTS = [
   "Tổng quan tình hình hệ thống hôm nay",
   "Liệt kê các ticket quá hạn hoặc quá 48h chưa cập nhật",
   "Thống kê tải công việc của từng team và nhân sự đang bận nhất",
-  "Tình trạng các dự án đang triển khai và rủi ro đang mở",
-  "Hợp đồng nào sắp hết hạn trong 60 ngày tới?",
+  "HN-PJ-1205 - M-Plan điền người thực hiện là Vương Nguyễn cho tất cả các task con",
+  "HN-PJ-1205 - M-Plan điền ngày bắt đầu từ 05/01/2027, mỗi task con 1 ngày làm việc, bỏ qua Thứ 7 CN",
 ];
 
 function fmtShortDate(raw?: string): string {
@@ -215,6 +237,7 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [actionStates, setActionStates] = useState<Record<string, ActionExecutionState>>({});
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -427,6 +450,18 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
 
       const data = await res.json();
       if (res.ok && data.success) {
+        const proposed: AiProposedAction[] = Array.isArray(data.proposedActions)
+          ? data.proposedActions
+          : [];
+        if (proposed.length > 0) {
+          setActionStates((prev) => {
+            const next = { ...prev };
+            proposed.forEach((act) => {
+              if (!next[act.id]) next[act.id] = { status: "pending", expanded: false };
+            });
+            return next;
+          });
+        }
         setMessages((prev) => [
           ...prev,
           {
@@ -435,6 +470,7 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
             content: data.reply,
             toolsUsed: data.toolsUsed || [],
             modelUsed: data.modelUsed,
+            proposedActions: proposed,
           },
         ]);
       } else {
@@ -461,6 +497,70 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleConfirmAction = async (action: AiProposedAction) => {
+    if (!user?.email) return;
+    setActionStates((prev) => ({
+      ...prev,
+      [action.id]: { ...prev[action.id], status: "applying", error: undefined },
+    }));
+
+    try {
+      const res = await fetch("/api/ai/execute-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userEmail: user.email,
+          userName: user.name,
+          action,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setActionStates((prev) => ({
+          ...prev,
+          [action.id]: {
+            ...prev[action.id],
+            status: "applied",
+            updatedCount: data.updatedCount || action.affectedCount,
+            error: undefined,
+          },
+        }));
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent(PROJECT_PLAN_UPDATED_EVENT, {
+              detail: { projectId: data.projectId, planId: data.planId },
+            })
+          );
+        }
+      } else {
+        setActionStates((prev) => ({
+          ...prev,
+          [action.id]: {
+            ...prev[action.id],
+            status: "error",
+            error: data.error || "Không thể áp dụng thay đổi.",
+          },
+        }));
+      }
+    } catch (err: unknown) {
+      setActionStates((prev) => ({
+        ...prev,
+        [action.id]: {
+          ...prev[action.id],
+          status: "error",
+          error: err instanceof Error ? err.message : "Lỗi kết nối khi áp dụng thay đổi.",
+        },
+      }));
+    }
+  };
+
+  const handleCancelAction = (actionId: string) => {
+    setActionStates((prev) => ({
+      ...prev,
+      [actionId]: { ...prev[actionId], status: "cancelled" },
+    }));
   };
 
   const handleParsePlanWithAi = async () => {
@@ -684,7 +784,7 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                 }`}
               >
                 <MessageSquare size={12} />
-                <span>Hỏi đáp dữ liệu</span>
+                <span>Chat &amp; Thực thi AI</span>
               </button>
               <button
                 type="button"
@@ -1371,6 +1471,223 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                         )}
                       </div>
 
+                      {/* Proposed Execution Action Cards (Propose -> Preview -> Confirm) */}
+                      {msg.role === "assistant" &&
+                        msg.proposedActions &&
+                        msg.proposedActions.length > 0 && (
+                          <div className="w-full max-w-[96%] mt-1.5 space-y-2">
+                            {msg.proposedActions.map((act) => {
+                              const st = actionStates[act.id] || {
+                                status: "pending",
+                                expanded: false,
+                              };
+                              const visibleChanges = st.expanded
+                                ? act.changes
+                                : act.changes.slice(0, 6);
+
+                              return (
+                                <div
+                                  key={act.id}
+                                  className={`rounded-xl border p-2.5 text-[11px] space-y-2 shadow-2xs ${
+                                    st.status === "applied"
+                                      ? "bg-emerald-50/90 border-emerald-200"
+                                      : st.status === "cancelled"
+                                      ? "bg-slate-100/80 border-slate-200 opacity-75"
+                                      : "bg-white border-blue-200"
+                                  }`}
+                                >
+                                  {/* Card Header */}
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                      <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
+                                        Xem trước thực thi
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-mono font-bold text-[10px]">
+                                        {act.projectCode}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 font-semibold text-[10px]">
+                                        {act.planName}
+                                      </span>
+                                      <span className="font-bold text-slate-800">
+                                        {act.affectedCount} dòng thay đổi
+                                      </span>
+                                    </div>
+                                    <Link
+                                      href={`/projects/${act.projectId}?tab=plan`}
+                                      className="text-[10.5px] font-semibold text-[#1f4fd1] hover:underline inline-flex items-center gap-0.5 shrink-0"
+                                    >
+                                      <span>Mở dự án</span>
+                                      <ExternalLink size={10} />
+                                    </Link>
+                                  </div>
+
+                                  <div className="text-slate-600 font-medium leading-snug">
+                                    {act.projectName} — <span className="text-slate-800">{act.summary}</span>
+                                  </div>
+
+                                  {act.resolvedStaffNote && (
+                                    <div className="px-2 py-1 rounded-lg bg-teal-50/80 border border-teal-200/80 text-teal-800 text-[10.5px] flex items-center gap-1.5">
+                                      <Users size={11} className="shrink-0" />
+                                      <span>Chuẩn hóa nhân sự: <b>{act.resolvedStaffNote}</b></span>
+                                    </div>
+                                  )}
+
+                                  {act.warnings && act.warnings.length > 0 && (
+                                    <div className="px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[10.5px] space-y-0.5">
+                                      {act.warnings.map((w, wi) => (
+                                        <div key={wi} className="flex items-start gap-1">
+                                          <AlertTriangle size={11} className="shrink-0 mt-0.5 text-amber-600" />
+                                          <span>{w}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {/* Diff Table */}
+                                  <div className="border border-slate-200/90 rounded-lg overflow-hidden bg-white">
+                                    <div className="max-h-48 overflow-y-auto">
+                                      <table className="w-full text-[10.5px] border-collapse">
+                                        <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                                          <tr className="border-b border-slate-200">
+                                            <th className="py-1 px-2 text-left font-semibold w-12">STT</th>
+                                            <th className="py-1 px-2 text-left font-semibold">Công việc</th>
+                                            <th className="py-1 px-2 text-left font-semibold">Thay đổi (Trước → Sau)</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {visibleChanges.map((ch) => (
+                                            <tr key={ch.taskId} className="hover:bg-slate-50/70">
+                                              <td className="py-1 px-2 font-mono text-slate-500 whitespace-nowrap align-top">
+                                                {ch.taskIndex || "—"}
+                                              </td>
+                                              <td className="py-1 px-2 text-slate-800 align-top">
+                                                <span
+                                                  className={`inline-block mr-1 px-1 py-0 rounded text-[9px] font-bold uppercase ${
+                                                    ch.level === "phase"
+                                                      ? "bg-indigo-100 text-indigo-700"
+                                                      : ch.level === "main"
+                                                      ? "bg-blue-100 text-blue-700"
+                                                      : "bg-slate-100 text-slate-600"
+                                                  }`}
+                                                >
+                                                  {ch.level}
+                                                </span>
+                                                <span className="font-medium">{ch.title}</span>
+                                              </td>
+                                              <td className="py-1 px-2 align-top space-y-0.5">
+                                                {ch.changedFields.map((f) => {
+                                                  const bv = (ch.before as any)[f];
+                                                  const av = (ch.after as any)[f];
+                                                  const fmtVal = (v: any) => {
+                                                    if (v === undefined || v === null || v === "") return "(trống)";
+                                                    if (f.toLowerCase().includes("date")) return fmtShortDate(String(v));
+                                                    if (f === "progress") return `${v}%`;
+                                                    return String(v);
+                                                  };
+                                                  return (
+                                                    <div key={f} className="flex items-center gap-1 flex-wrap">
+                                                      <span className="text-[9.5px] font-semibold text-slate-500">
+                                                        {FIELD_LABELS[f] || f}:
+                                                      </span>
+                                                      <span className="text-slate-400 line-through">
+                                                        {fmtVal(bv)}
+                                                      </span>
+                                                      <span className="text-slate-400">→</span>
+                                                      <span className="font-semibold text-emerald-700">
+                                                        {fmtVal(av)}
+                                                      </span>
+                                                    </div>
+                                                  );
+                                                })}
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+
+                                    {act.changes.length > 6 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setActionStates((prev) => ({
+                                            ...prev,
+                                            [act.id]: {
+                                              ...(prev[act.id] || { status: "pending" }),
+                                              expanded: !st.expanded,
+                                            },
+                                          }))
+                                        }
+                                        className="w-full py-1 bg-slate-50 hover:bg-slate-100 border-t border-slate-200 text-[10.5px] font-semibold text-[#1f4fd1] cursor-pointer transition"
+                                      >
+                                        {st.expanded
+                                          ? "Thu gọn bảng xem trước"
+                                          : `Xem tất cả ${act.changes.length} dòng thay đổi`}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {/* Action Footer / Status */}
+                                  {st.status === "applied" ? (
+                                    <div className="flex items-center justify-between gap-2 pt-0.5 text-emerald-800 font-bold">
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <CheckCircle2 size={14} className="text-emerald-600" />
+                                        Đã áp dụng thành công {st.updatedCount || act.affectedCount} dòng lên {act.planName}!
+                                      </span>
+                                      <Link
+                                        href={`/projects/${act.projectId}?tab=plan`}
+                                        onClick={() => setIsOpen(false)}
+                                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <span>Xem bảng kế hoạch</span>
+                                        <ExternalLink size={10} />
+                                      </Link>
+                                    </div>
+                                  ) : st.status === "cancelled" ? (
+                                    <div className="text-slate-500 italic">Đã hủy đề xuất này — không có dữ liệu nào bị thay đổi.</div>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      {st.status === "error" && st.error && (
+                                        <div className="px-2 py-1 rounded bg-red-50 border border-red-200 text-red-700 text-[10.5px]">
+                                          {st.error}
+                                        </div>
+                                      )}
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={st.status === "applying"}
+                                          onClick={() => handleCancelAction(act.id)}
+                                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-semibold cursor-pointer transition"
+                                        >
+                                          Hủy
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={st.status === "applying"}
+                                          onClick={() => handleConfirmAction(act)}
+                                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                                        >
+                                          {st.status === "applying" ? (
+                                            <>
+                                              <Loader2 size={12} className="animate-spin" />
+                                              <span>Đang áp dụng...</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <CheckCircle2 size={12} />
+                                              <span>Xác nhận áp dụng ({act.affectedCount} dòng)</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                       {msg.role === "assistant" && msg.toolsUsed && msg.toolsUsed.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1 mt-1 px-0.5">
                           {msg.toolsUsed.map((tool) => (
@@ -1413,8 +1730,8 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                   disabled={sending || !config.hasApiKey}
                   placeholder={
                     config.hasApiKey
-                      ? "Hỏi về Ticket, Dự án, Bảo trì, Hợp đồng..."
-                      : "Nhập API Key trong Cài đặt để hỏi..."
+                      ? "Hỏi dữ liệu hoặc lệnh thực thi (VD: M-Plan điền người TH, điền ngày bắt đầu/kết thúc...)"
+                      : "Nhập API Key trong Cài đặt để sử dụng..."
                   }
                   className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#1f4fd1] disabled:bg-slate-50"
                 />

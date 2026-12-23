@@ -42,6 +42,7 @@ export async function POST(req: NextRequest) {
       reply: result.reply,
       toolsUsed: result.toolsUsed,
       modelUsed: result.modelUsed,
+      proposedActions: result.proposedActions || [],
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Lỗi xử lý AI Agent.";
