@@ -113,7 +113,8 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
-  AlertTriangle
+  AlertTriangle,
+  Settings
 } from "lucide-react";
 
 const TABLE_COLUMNS = [
@@ -552,6 +553,61 @@ export default function ProjectDetailPage() {
   const lastLocalActionTime = useRef<number>(0);
   const [isEditingPlan, setIsEditingPlan] = useState(false);
   const [isPlanFullscreen, setIsPlanFullscreen] = useState(false);
+  // Plan Scheduling Settings: mode ("duration" | "dates") & includeWeekends (T7/CN)
+  const PLAN_SCHEDULE_SETTINGS_KEY = "jpt_project_plan_schedule_settings_v1";
+  const [planScheduleMode, setPlanScheduleMode] = useState<"duration" | "dates">("dates");
+  const [planIncludeWeekends, setPlanIncludeWeekends] = useState<boolean>(false);
+  const [isPlanSettingOpen, setIsPlanSettingOpen] = useState<boolean>(false);
+  const planSettingRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PLAN_SCHEDULE_SETTINGS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.mode === "duration" || parsed?.mode === "dates") {
+          setPlanScheduleMode(parsed.mode);
+        }
+        if (typeof parsed?.includeWeekends === "boolean") {
+          setPlanIncludeWeekends(parsed.includeWeekends);
+        }
+      }
+    } catch {}
+  }, []);
+
+  const updatePlanScheduleSettings = (patch: {
+    mode?: "duration" | "dates";
+    includeWeekends?: boolean;
+  }) => {
+    const nextMode = patch.mode ?? planScheduleMode;
+    const nextIncludeWeekends = patch.includeWeekends ?? planIncludeWeekends;
+    if (patch.mode !== undefined) setPlanScheduleMode(patch.mode);
+    if (patch.includeWeekends !== undefined) setPlanIncludeWeekends(patch.includeWeekends);
+    try {
+      localStorage.setItem(
+        PLAN_SCHEDULE_SETTINGS_KEY,
+        JSON.stringify({ mode: nextMode, includeWeekends: nextIncludeWeekends })
+      );
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isPlanSettingOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (planSettingRef.current && !planSettingRef.current.contains(e.target as Node)) {
+        setIsPlanSettingOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsPlanSettingOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [isPlanSettingOpen]);
   const [isMoveMode, setIsMoveMode] = useState(false);
   const [moveModeDragIdx, setMoveModeDragIdx] = useState<number | null>(null);
   const [moveModeOverIdx, setMoveModeOverIdx] = useState<number | null>(null);
@@ -2158,9 +2214,12 @@ export default function ProjectDetailPage() {
 
   
   // Inline Plan Table Operations (directly edit without entering edit mode)
-  // Tính số ngày làm việc (Thứ 2 - Thứ 6, trừ Thứ 7 & Chủ Nhật — chuẩn MS Project / NETWORKDAYS)
-  // Nếu khoảng thời gian nằm hoàn toàn vào cuối tuần (cutover T7/CN), trả về số ngày lịch thay vì 0
-  const computeDurationDays = (startStr?: string, endStr?: string): number | null => {
+  // Tính số ngày kế hoạch theo cấu hình Setting (có hoặc không bao gồm Thứ 7, Chủ Nhật)
+  const computeDurationDays = (
+    startStr?: string,
+    endStr?: string,
+    includeWeekendsOverride?: boolean
+  ): number | null => {
     const sNorm = normalizeDateInput(startStr);
     const eNorm = normalizeDateInput(endStr);
     if (!sNorm || !eNorm) return null;
@@ -2168,6 +2227,11 @@ export default function ProjectDetailPage() {
     const e = new Date(`${eNorm}T00:00:00`);
     if (isNaN(s.getTime()) || isNaN(e.getTime())) return null;
     if (e.getTime() < s.getTime()) return null;
+
+    const incWeekends = includeWeekendsOverride ?? planIncludeWeekends;
+    if (incWeekends) {
+      return Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+    }
 
     let workdays = 0;
     let calendarDays = 0;
@@ -2183,11 +2247,42 @@ export default function ProjectDetailPage() {
     return workdays > 0 ? workdays : calendarDays;
   };
 
-  const addWorkingDaysIso = (iso: string, workingDaysCount: number, direction: 1 | -1): string => {
+  const toLocalIso = (d: Date): string => {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const snapToWorkdayIfNeeded = (
+    iso: string,
+    direction: 1 | -1 = 1,
+    includeWeekendsOverride?: boolean
+  ): string => {
+    const incWeekends = includeWeekendsOverride ?? planIncludeWeekends;
+    if (incWeekends) return iso;
+    const d = new Date(`${iso}T00:00:00`);
+    if (isNaN(d.getTime())) return iso;
+    while (d.getDay() === 0 || d.getDay() === 6) {
+      d.setDate(d.getDate() + direction);
+    }
+    return toLocalIso(d);
+  };
+
+  const addPlanDaysIso = (
+    iso: string,
+    daysCount: number,
+    direction: 1 | -1,
+    includeWeekendsOverride?: boolean
+  ): string => {
     const d = new Date(`${iso}T00:00:00`);
     if (isNaN(d.getTime())) return "";
-    let remaining = Math.max(1, workingDaysCount) - 1;
-    // Nếu ngày gốc rơi vào T7/CN thì giữ nguyên khi count = 1, còn khi bước tiếp sẽ bỏ qua T7/CN
+    const incWeekends = includeWeekendsOverride ?? planIncludeWeekends;
+    let remaining = Math.max(1, daysCount) - 1;
+    if (incWeekends) {
+      d.setDate(d.getDate() + direction * remaining);
+      return toLocalIso(d);
+    }
     while (remaining > 0) {
       d.setDate(d.getDate() + direction);
       const dow = d.getDay();
@@ -2195,10 +2290,24 @@ export default function ProjectDetailPage() {
         remaining--;
       }
     }
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
+    return toLocalIso(d);
+  };
+
+  // Tìm ngày Kết thúc kế hoạch gần nhất của task trước đó (bỏ qua dòng Phase và dòng tổng hợp cha)
+  const findPreviousTaskEndDate = (sourceList: ProjectTask[], currentIdx: number): string => {
+    for (let i = currentIdx - 1; i >= 0; i--) {
+      const prevTask = sourceList[i];
+      if (!prevTask) continue;
+      const lvl = resolveTaskLevel(prevTask);
+      if (lvl === "Phase" || prevTask.isHeader) continue;
+      const resolved = getResolvedTaskDates(sourceList, i);
+      if (resolved.isAuto) continue;
+      const eNorm = normalizeDateInput(prevTask.endDate);
+      if (eNorm) return eNorm;
+      const sNorm = normalizeDateInput(prevTask.startDate);
+      if (sNorm) return sNorm;
+    }
+    return "";
   };
 
   const handleDurationDaysChange = (idx: number, rawVal: string, isTemp: boolean) => {
@@ -2207,35 +2316,66 @@ export default function ProjectDetailPage() {
     const sourceList = isTemp ? tempPlan : currentPlanTasks;
     const target = sourceList[idx];
     if (!target) return;
-    const sNorm = normalizeDateInput(target.startDate);
-    const eNorm = normalizeDateInput(target.endDate);
-    if (!sNorm && !eNorm) return;
 
-    if (sNorm) {
-      const nextEnd = addWorkingDaysIso(sNorm, days, 1);
-      if (nextEnd) {
-        if (isTemp) handleTempTaskChange(idx, "endDate", nextEnd);
-        else handleInlineTaskFieldChange(idx, "endDate", nextEnd);
+    let effectiveStart = normalizeDateInput(target.startDate);
+    if (!effectiveStart) {
+      const prevEnd = findPreviousTaskEndDate(sourceList, idx);
+      if (prevEnd) {
+        effectiveStart = snapToWorkdayIfNeeded(prevEnd, 1);
+      } else {
+        const projStart = normalizeDateInput(project?.startDate);
+        effectiveStart = snapToWorkdayIfNeeded(
+          projStart || new Date().toISOString().split("T")[0],
+          1
+        );
       }
-    } else if (eNorm) {
-      const nextStart = addWorkingDaysIso(eNorm, days, -1);
-      if (nextStart) {
-        if (isTemp) handleTempTaskChange(idx, "startDate", nextStart);
-        else handleInlineTaskFieldChange(idx, "startDate", nextStart);
-      }
+    }
+
+    const nextEnd = addPlanDaysIso(effectiveStart, days, 1);
+    if (!nextEnd) return;
+
+    if (isTemp) {
+      setTempPlan((prev) =>
+        prev.map((task, i) =>
+          i === idx ? { ...task, startDate: effectiveStart, endDate: nextEnd } : task
+        )
+      );
+    } else {
+      if (!project) return;
+      const newPlan = [...currentPlanTasks];
+      newPlan[idx] = {
+        ...newPlan[idx],
+        startDate: effectiveStart,
+        endDate: nextEnd,
+      };
+      const synced = syncPlanProgressHierarchy(newPlan);
+      saveCurrentPlanTasks(synced);
     }
   };
 
   const handleInlineTaskFieldChange = (idx: number, field: keyof ProjectTask, value: any) => {
     if (!project) return;
-    const currentVal = currentPlanTasks[idx]?.[field];
+    const currentTask = currentPlanTasks[idx];
+    const currentVal = currentTask?.[field];
     if (currentVal === value) return;
 
     const newPlan = [...currentPlanTasks];
-    newPlan[idx] = {
+    const updatedTask: ProjectTask = {
       ...newPlan[idx],
-      [field]: value
+      [field]: value,
     };
+
+    // Ở chế độ "Theo số ngày": khi đổi Bắt đầu kế hoạch của task đã có số ngày -> tự nhảy Kết thúc kế hoạch giữ nguyên số ngày
+    if (field === "startDate" && planScheduleMode === "duration" && value) {
+      const prevDays = computeDurationDays(currentTask?.startDate, currentTask?.endDate);
+      const newStartNorm = normalizeDateInput(String(value));
+      if (prevDays !== null && newStartNorm) {
+        const nextEnd = addPlanDaysIso(newStartNorm, prevDays, 1);
+        if (nextEnd) updatedTask.endDate = nextEnd;
+      }
+    }
+
+    newPlan[idx] = updatedTask;
 
     const reindexed = field === 'title' ? autoAssignTaskIndices(newPlan) : newPlan;
     const synced = syncPlanProgressHierarchy(reindexed);
@@ -2540,6 +2680,14 @@ export default function ProjectDetailPage() {
       const nextPlan = prev.map((task, idx) => {
         if (idx === index) {
           const updated = { ...task, [field]: value };
+          if (field === "startDate" && planScheduleMode === "duration" && value) {
+            const prevDays = computeDurationDays(task.startDate, task.endDate);
+            const newStartNorm = normalizeDateInput(String(value));
+            if (prevDays !== null && newStartNorm) {
+              const nextEnd = addPlanDaysIso(newStartNorm, prevDays, 1);
+              if (nextEnd) updated.endDate = nextEnd;
+            }
+          }
           if (field === 'status' && value === 'Completed') {
             updated.progress = 100;
           }
@@ -4597,6 +4745,126 @@ export default function ProjectDetailPage() {
                   >
                     Hủy
                   </button>
+                  {/* Nút Setting lập bảng kế hoạch */}
+                  <div className="relative" ref={isEditingPlan ? planSettingRef : undefined}>
+                    <button
+                      type="button"
+                      onClick={() => setIsPlanSettingOpen((prev) => !prev)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        isPlanSettingOpen
+                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                          : "bg-white hover:bg-slate-50 text-slate-700 border-slate-300"
+                      }`}
+                      title="Cài đặt lập bảng kế hoạch (Theo số ngày / Theo ngày, Thứ 7 & Chủ Nhật)"
+                    >
+                      <Settings size={13} className={isPlanSettingOpen ? "text-white" : "text-slate-600"} />
+                      <span>{planScheduleMode === "duration" ? "Theo số ngày" : "Theo ngày"}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                          isPlanSettingOpen
+                            ? "bg-white/20 text-white"
+                            : planIncludeWeekends
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-blue-50 text-blue-700"
+                        }`}
+                      >
+                        {planIncludeWeekends ? "Gồm T7/CN" : "Trừ T7/CN"}
+                      </span>
+                    </button>
+
+                    {isPlanSettingOpen && isEditingPlan && (
+                      <div className="absolute right-0 mt-1.5 w-80 bg-white rounded-xl border border-slate-200 shadow-xl z-50 p-3.5 space-y-3 text-left">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                            <Settings size={13} className="text-blue-600" />
+                            <span>Cài đặt lập bảng kế hoạch</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsPlanSettingOpen(false)}
+                            className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                            Chế độ tính thời gian
+                          </div>
+                          <label
+                            onClick={() => updatePlanScheduleSettings({ mode: "duration" })}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition ${
+                              planScheduleMode === "duration"
+                                ? "bg-blue-50/80 border-blue-300 ring-1 ring-blue-200"
+                                : "bg-slate-50/50 border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={planScheduleMode === "duration"}
+                              onChange={() => updatePlanScheduleSettings({ mode: "duration" })}
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">Theo số ngày</div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                Đổi số ngày → <b>Kết thúc kế hoạch</b> tự nhảy theo. Nếu trống <b>Bắt đầu kế hoạch</b>, tự lấy ngày kết thúc của task trước.
+                              </div>
+                            </div>
+                          </label>
+
+                          <label
+                            onClick={() => updatePlanScheduleSettings({ mode: "dates" })}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition ${
+                              planScheduleMode === "dates"
+                                ? "bg-blue-50/80 border-blue-300 ring-1 ring-blue-200"
+                                : "bg-slate-50/50 border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={planScheduleMode === "dates"}
+                              onChange={() => updatePlanScheduleSettings({ mode: "dates" })}
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">Theo ngày</div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                Điền trực tiếp <b>Bắt đầu</b> &amp; <b>Kết thúc kế hoạch</b> → cột <b>Số ngày</b> tự động tính toán theo.
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                            Ngày nghỉ cuối tuần
+                          </div>
+                          <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
+                            <input
+                              type="checkbox"
+                              checked={planIncludeWeekends}
+                              onChange={(e) =>
+                                updatePlanScheduleSettings({ includeWeekends: e.target.checked })
+                              }
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">
+                                Bao gồm Thứ 7, Chủ Nhật
+                              </div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                {planIncludeWeekends
+                                  ? "Đang tính cả Thứ 7 & Chủ Nhật (tính theo ngày lịch)."
+                                  : "Đang bỏ qua Thứ 7 & Chủ Nhật (chỉ tính ngày làm việc T2 – T6)."}
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={togglePlanFullscreen}
@@ -4876,6 +5144,127 @@ export default function ProjectDetailPage() {
                       <span>Đặt lại cột</span>
                     </button>
                   )}
+
+                  {/* Nút Setting lập bảng kế hoạch */}
+                  <div className="relative" ref={!isEditingPlan ? planSettingRef : undefined}>
+                    <button
+                      type="button"
+                      onClick={() => setIsPlanSettingOpen((prev) => !prev)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        isPlanSettingOpen
+                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                          : "bg-white hover:bg-slate-50 text-slate-700 border-slate-300"
+                      }`}
+                      title="Cài đặt lập bảng kế hoạch (Theo số ngày / Theo ngày, Thứ 7 & Chủ Nhật)"
+                    >
+                      <Settings size={13} className={isPlanSettingOpen ? "text-white" : "text-slate-600"} />
+                      <span>{planScheduleMode === "duration" ? "Theo số ngày" : "Theo ngày"}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                          isPlanSettingOpen
+                            ? "bg-white/20 text-white"
+                            : planIncludeWeekends
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-blue-50 text-blue-700"
+                        }`}
+                      >
+                        {planIncludeWeekends ? "Gồm T7/CN" : "Trừ T7/CN"}
+                      </span>
+                    </button>
+
+                    {isPlanSettingOpen && !isEditingPlan && (
+                      <div className="absolute right-0 mt-1.5 w-80 bg-white rounded-xl border border-slate-200 shadow-xl z-50 p-3.5 space-y-3 text-left">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                            <Settings size={13} className="text-blue-600" />
+                            <span>Cài đặt lập bảng kế hoạch</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsPlanSettingOpen(false)}
+                            className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                            Chế độ tính thời gian
+                          </div>
+                          <label
+                            onClick={() => updatePlanScheduleSettings({ mode: "duration" })}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition ${
+                              planScheduleMode === "duration"
+                                ? "bg-blue-50/80 border-blue-300 ring-1 ring-blue-200"
+                                : "bg-slate-50/50 border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={planScheduleMode === "duration"}
+                              onChange={() => updatePlanScheduleSettings({ mode: "duration" })}
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">Theo số ngày</div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                Đổi số ngày → <b>Kết thúc kế hoạch</b> tự nhảy theo. Nếu trống <b>Bắt đầu kế hoạch</b>, tự lấy ngày kết thúc của task trước.
+                              </div>
+                            </div>
+                          </label>
+
+                          <label
+                            onClick={() => updatePlanScheduleSettings({ mode: "dates" })}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition ${
+                              planScheduleMode === "dates"
+                                ? "bg-blue-50/80 border-blue-300 ring-1 ring-blue-200"
+                                : "bg-slate-50/50 border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={planScheduleMode === "dates"}
+                              onChange={() => updatePlanScheduleSettings({ mode: "dates" })}
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">Theo ngày</div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                Điền trực tiếp <b>Bắt đầu</b> &amp; <b>Kết thúc kế hoạch</b> → cột <b>Số ngày</b> tự động tính toán theo.
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                            Ngày nghỉ cuối tuần
+                          </div>
+                          <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition">
+                            <input
+                              type="checkbox"
+                              checked={planIncludeWeekends}
+                              onChange={(e) =>
+                                updatePlanScheduleSettings({ includeWeekends: e.target.checked })
+                              }
+                              className="mt-0.5 w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">
+                                Bao gồm Thứ 7, Chủ Nhật
+                              </div>
+                              <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                                {planIncludeWeekends
+                                  ? "Đang tính cả Thứ 7 & Chủ Nhật (tính theo ngày lịch)."
+                                  : "Đang bỏ qua Thứ 7 & Chủ Nhật (chỉ tính ngày làm việc T2 – T6)."}
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Nút Fullscreen (ngoài cùng bên phải) */}
                   <button
@@ -5455,31 +5844,40 @@ export default function ProjectDetailPage() {
                               {(() => {
                                 const d = getResolvedTaskDates(tempPlan, idx);
                                 const days = computeDurationDays(d.startDate, d.endDate);
-                                return d.isAuto ? (
-                                  <span
-                                    className={`text-[11px] px-1 tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-700"}`}
-                                    title={days ? `${days} ngày làm việc (${formatDate(d.startDate)} → ${formatDate(d.endDate)}, trừ T7/CN)` : "Chưa có ngày kế hoạch"}
-                                  >
-                                    {days !== null ? days : "—"}
-                                  </span>
-                                ) : (
+                                const unitHint = planIncludeWeekends ? "ngày lịch (gồm T7/CN)" : "ngày làm việc (trừ T7/CN)";
+                                if (d.isAuto || planScheduleMode === "dates") {
+                                  return (
+                                    <span
+                                      className={`text-[11px] px-1 tabular-nums ${
+                                        d.isAuto
+                                          ? isPhase
+                                            ? "font-bold text-blue-900"
+                                            : "font-semibold text-slate-700"
+                                          : "font-medium text-slate-700"
+                                      }`}
+                                      title={
+                                        days
+                                          ? `${days} ${unitHint} (${formatDate(d.startDate)} → ${formatDate(d.endDate)})`
+                                          : "Tự động tính từ Bắt đầu & Kết thúc kế hoạch"
+                                      }
+                                    >
+                                      {days !== null ? days : "—"}
+                                    </span>
+                                  );
+                                }
+                                return (
                                   <input
                                     type="number"
                                     min={1}
                                     defaultValue={days !== null ? String(days) : ""}
-                                    key={`${task.id || idx}-temp-dur-${d.startDate}-${d.endDate}`}
-                                    disabled={!d.startDate && !d.endDate}
+                                    key={`${task.id || idx}-temp-dur-${d.startDate}-${d.endDate}-${planIncludeWeekends}-${planScheduleMode}`}
                                     onBlur={(e) => handleDurationDaysChange(idx, e.target.value, true)}
                                     onKeyDown={(e) => {
                                       if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                                     }}
                                     placeholder="—"
-                                    title={
-                                      d.startDate || d.endDate
-                                        ? "Số ngày kế hoạch (nhập số ngày để tự tính Kết thúc kế hoạch)"
-                                        : "Nhập ngày bắt đầu/kết thúc kế hoạch trước"
-                                    }
-                                    className="w-full px-1 py-1 border border-slate-200 rounded-lg text-xs text-center tabular-nums bg-white text-slate-700 outline-none disabled:bg-transparent disabled:border-transparent disabled:text-slate-400"
+                                    title={`Nhập số ngày (${unitHint}) → tự nhảy Kết thúc kế hoạch (nếu trống Bắt đầu sẽ lấy Kết thúc của task trước)`}
+                                    className="w-full px-1 py-1 border border-blue-200 rounded-lg text-xs text-center font-semibold tabular-nums bg-blue-50/40 focus:bg-white focus:border-blue-500 text-slate-800 outline-none"
                                   />
                                 );
                               })()}
@@ -6032,10 +6430,20 @@ export default function ProjectDetailPage() {
                                       isLastFrozenCol("duration") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                                     }`}
                                   >
-                                    {resolvedDates.isAuto ? (
+                                    {resolvedDates.isAuto || planScheduleMode === "dates" ? (
                                       <span
-                                        className={`text-xs tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
-                                        title={durationDays ? `${durationDays} ngày làm việc (${formatDate(resolvedDates.startDate)} → ${formatDate(resolvedDates.endDate)}, trừ T7/CN)` : "Chưa có ngày kế hoạch"}
+                                        className={`text-xs tabular-nums ${
+                                          resolvedDates.isAuto
+                                            ? isPhase
+                                              ? "font-bold text-blue-900"
+                                              : "font-semibold text-slate-800"
+                                            : "font-medium text-slate-700"
+                                        }`}
+                                        title={
+                                          durationDays
+                                            ? `${durationDays} ${planIncludeWeekends ? "ngày lịch (gồm T7/CN)" : "ngày làm việc (trừ T7/CN)"} (${formatDate(resolvedDates.startDate)} → ${formatDate(resolvedDates.endDate)})`
+                                            : "Tự động tính từ Bắt đầu & Kết thúc kế hoạch"
+                                        }
                                       >
                                         {durationDays !== null ? durationDays : "—"}
                                       </span>
@@ -6044,19 +6452,14 @@ export default function ProjectDetailPage() {
                                         type="number"
                                         min={1}
                                         defaultValue={durationDays !== null ? String(durationDays) : ""}
-                                        key={`${task.id || idx}-dur-${resolvedDates.startDate}-${resolvedDates.endDate}`}
-                                        disabled={!resolvedDates.startDate && !resolvedDates.endDate}
+                                        key={`${task.id || idx}-dur-${resolvedDates.startDate}-${resolvedDates.endDate}-${planIncludeWeekends}-${planScheduleMode}`}
                                         onBlur={(e) => handleDurationDaysChange(idx, e.target.value, false)}
                                         onKeyDown={(e) => {
                                           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                                         }}
                                         placeholder="—"
-                                        title={
-                                          resolvedDates.startDate || resolvedDates.endDate
-                                            ? `${durationDays ?? "—"} ngày làm việc (trừ T7/CN) — bấm sửa để tự tính Kết thúc kế hoạch`
-                                            : "Điền Bắt đầu kế hoạch để tính số ngày"
-                                        }
-                                        className="w-full px-1 py-0.5 text-center text-xs font-medium tabular-nums text-slate-700 bg-transparent hover:bg-slate-100/70 focus:bg-white focus:ring-1 focus:ring-blue-400 border border-transparent focus:border-blue-400 rounded outline-none transition disabled:cursor-default disabled:hover:bg-transparent disabled:text-slate-400"
+                                        title={`Chế độ Theo số ngày (${planIncludeWeekends ? "gồm T7/CN" : "trừ T7/CN"}) — nhập số ngày để tự nhảy Kết thúc kế hoạch (trống Bắt đầu sẽ lấy Kết thúc của task trước)`}
+                                        className="w-full px-1 py-0.5 text-center text-xs font-semibold tabular-nums text-slate-800 bg-blue-50/40 hover:bg-blue-50 focus:bg-white focus:ring-1 focus:ring-blue-500 border border-blue-200/70 focus:border-blue-500 rounded outline-none transition"
                                       />
                                     )}
                                   </td>
