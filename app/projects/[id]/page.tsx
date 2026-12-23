@@ -120,8 +120,9 @@ const TABLE_COLUMNS = [
   { key: "row", label: "Hàng", width: 64 },
   { key: "no", label: "No", width: 56 },
   { key: "name", label: "Công việc", width: 280 },
-  { key: "startDate", label: "Thời gian bắt đầu", width: 112 },
-  { key: "endDate", label: "Thời gian kết thúc", width: 112 },
+  { key: "duration", label: "Số ngày", width: 72 },
+  { key: "startDate", label: "Bắt đầu kế hoạch", width: 122 },
+  { key: "endDate", label: "Kết thúc kế hoạch", width: 122 },
   { key: "actualStartDate", label: "Bắt đầu TT", width: 128 },
   { key: "actualEndDate", label: "Kết thúc TT", width: 128 },
   { key: "assignees", label: "Người thực hiện", width: 140 },
@@ -137,8 +138,9 @@ const DEFAULT_COLUMN_WIDTHS: Record<ColumnKey, number> = {
   row: 64,
   no: 56,
   name: 280,
-  startDate: 112,
-  endDate: 112,
+  duration: 72,
+  startDate: 122,
+  endDate: 122,
   actualStartDate: 128,
   actualEndDate: 128,
   assignees: 140,
@@ -152,8 +154,9 @@ const MIN_COLUMN_WIDTHS: Record<ColumnKey, number> = {
   row: 48,
   no: 44,
   name: 140,
-  startDate: 80,
-  endDate: 80,
+  duration: 56,
+  startDate: 85,
+  endDate: 85,
   actualStartDate: 90,
   actualEndDate: 90,
   assignees: 90,
@@ -2155,6 +2158,52 @@ export default function ProjectDetailPage() {
 
   
   // Inline Plan Table Operations (directly edit without entering edit mode)
+  const computeDurationDays = (startStr?: string, endStr?: string): number | null => {
+    const sNorm = normalizeDateInput(startStr);
+    const eNorm = normalizeDateInput(endStr);
+    if (!sNorm || !eNorm) return null;
+    const s = new Date(`${sNorm}T00:00:00`);
+    const e = new Date(`${eNorm}T00:00:00`);
+    if (isNaN(s.getTime()) || isNaN(e.getTime())) return null;
+    const diff = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+    return diff >= 1 ? diff : null;
+  };
+
+  const shiftIsoDateByDays = (iso: string, delta: number): string => {
+    const d = new Date(`${iso}T00:00:00`);
+    if (isNaN(d.getTime())) return "";
+    d.setDate(d.getDate() + delta);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const handleDurationDaysChange = (idx: number, rawVal: string, isTemp: boolean) => {
+    const days = parseInt(rawVal, 10);
+    if (isNaN(days) || days < 1) return;
+    const sourceList = isTemp ? tempPlan : currentPlanTasks;
+    const target = sourceList[idx];
+    if (!target) return;
+    const sNorm = normalizeDateInput(target.startDate);
+    const eNorm = normalizeDateInput(target.endDate);
+    if (!sNorm && !eNorm) return;
+
+    if (sNorm) {
+      const nextEnd = shiftIsoDateByDays(sNorm, days - 1);
+      if (nextEnd) {
+        if (isTemp) handleTempTaskChange(idx, "endDate", nextEnd);
+        else handleInlineTaskFieldChange(idx, "endDate", nextEnd);
+      }
+    } else if (eNorm) {
+      const nextStart = shiftIsoDateByDays(eNorm, -(days - 1));
+      if (nextStart) {
+        if (isTemp) handleTempTaskChange(idx, "startDate", nextStart);
+        else handleInlineTaskFieldChange(idx, "startDate", nextStart);
+      }
+    }
+  };
+
   const handleInlineTaskFieldChange = (idx: number, field: keyof ProjectTask, value: any) => {
     if (!project) return;
     const currentVal = currentPlanTasks[idx]?.[field];
@@ -2755,8 +2804,9 @@ export default function ProjectDetailPage() {
     const headers = [
       "STT",
       "Công việc",
-      "Thời gian bắt đầu",
-      "Thời gian kết thúc",
+      "Số ngày",
+      "Bắt đầu kế hoạch",
+      "Kết thúc kế hoạch",
       "Thời gian bắt đầu thực tế",
       "Thời gian kết thúc thực tế",
       "Người thực hiện",
@@ -2784,23 +2834,23 @@ export default function ProjectDetailPage() {
 
     if (isTemplate) {
       rows = [
-        ["1", "Phase 1: Khảo sát & Chuẩn bị", "2026-10-01", "2026-10-07", "", "", "", "100%", "Hoàn thành", "Giai đoạn chuẩn bị"],
-        ["1.1", "Khảo sát hiện trạng & thống nhất SOW", "2026-10-01", "2026-10-04", "2026-10-01", "2026-10-04", "Nguyễn Văn A", "100%", "Hoàn thành", "Đã hoàn thành khảo sát"],
-        ["1.1.1", "Họp Kick-off và thống nhất yêu cầu kỹ thuật", "2026-10-01", "2026-10-02", "2026-10-01", "2026-10-02", "Nguyễn Văn A", "100%", "Hoàn thành", "Biên bản họp đầy đủ"],
-        ["1.1.2", "Khảo sát hạ tầng mạng và server phòng máy", "2026-10-03", "2026-10-04", "2026-10-03", "2026-10-04", "Trần Thị B", "100%", "Hoàn thành", "Hạ tầng đạt tiêu chuẩn"],
-        ["1.2", "Lập hồ sơ thiết kế chi tiết & Kế hoạch triển khai", "2026-10-05", "2026-10-07", "2026-10-05", "2026-10-07", "Nguyễn Văn A", "100%", "Hoàn thành", "Đã phê duyệt hồ sơ"],
-        ["2", "Phase 2: Triển khai cài đặt hệ thống", "2026-10-08", "2026-10-25", "", "", "", "40%", "Đang thực hiện", "Giai đoạn cài đặt chính"],
-        ["2.1", "Cài đặt phần mềm máy chủ & Database AVDF", "2026-10-08", "2026-10-18", "2026-10-08", "", "Lê Văn C", "75%", "Đang thực hiện", "Đang cài đặt cụm DB"],
-        ["2.1.1", "Cài đặt hệ điều hành và môi trường máy chủ", "2026-10-08", "2026-10-12", "2026-10-08", "2026-10-12", "Lê Văn C", "100%", "Hoàn thành", "Cấu hình OS hoàn tất"],
-        ["2.1.2", "Cấu hình phần mềm AVDF và cơ sở dữ liệu Audit", "2026-10-13", "2026-10-18", "2026-10-13", "", "Lê Văn C", "50%", "Đang thực hiện", "Đang kiểm tra kết nối DB"],
-        ["2.2", "Cấu hình phân quyền & kiểm thử tích hợp", "2026-10-19", "2026-10-25", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Chờ xong cài đặt máy chủ"],
-        ["2.2.1", "Phân quyền tài khoản người dùng & Chính sách Audit", "2026-10-19", "2026-10-22", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Đã lập danh sách user"],
-        ["2.2.2", "Kiểm thử thu thập log và cảnh báo thời gian thực", "2026-10-23", "2026-10-25", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Kịch bản kiểm thử"],
-        ["3", "Phase 3: Nghiệm thu & Chuyển giao", "2026-10-26", "2026-10-31", "", "", "", "0%", "Chưa thực hiện", "Giai đoạn bàn giao"],
-        ["3.1", "Đào tạo người dùng & Chuyển giao tài liệu", "2026-10-26", "2026-10-28", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Slide đào tạo"],
-        ["3.1.1", "Đào tạo cán bộ quản trị hệ thống", "2026-10-26", "2026-10-27", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Giáo trình quản trị"],
-        ["3.1.2", "Bàn giao tài liệu kỹ thuật & Hướng dẫn vận hành", "2026-10-28", "2026-10-28", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Bộ tài liệu PDF"],
-        ["3.2", "Ký biên bản nghiệm thu đưa vào vận hành", "2026-10-29", "2026-10-31", "", "", "John D.", "0%", "Chưa thực hiện", "Nghiệm thu chính thức"],
+        ["1", "Phase 1: Khảo sát & Chuẩn bị", "7", "2026-10-01", "2026-10-07", "", "", "", "100%", "Hoàn thành", "Giai đoạn chuẩn bị"],
+        ["1.1", "Khảo sát hiện trạng & thống nhất SOW", "4", "2026-10-01", "2026-10-04", "2026-10-01", "2026-10-04", "Nguyễn Văn A", "100%", "Hoàn thành", "Đã hoàn thành khảo sát"],
+        ["1.1.1", "Họp Kick-off và thống nhất yêu cầu kỹ thuật", "2", "2026-10-01", "2026-10-02", "2026-10-01", "2026-10-02", "Nguyễn Văn A", "100%", "Hoàn thành", "Biên bản họp đầy đủ"],
+        ["1.1.2", "Khảo sát hạ tầng mạng và server phòng máy", "2", "2026-10-03", "2026-10-04", "2026-10-03", "2026-10-04", "Trần Thị B", "100%", "Hoàn thành", "Hạ tầng đạt tiêu chuẩn"],
+        ["1.2", "Lập hồ sơ thiết kế chi tiết & Kế hoạch triển khai", "3", "2026-10-05", "2026-10-07", "2026-10-05", "2026-10-07", "Nguyễn Văn A", "100%", "Hoàn thành", "Đã phê duyệt hồ sơ"],
+        ["2", "Phase 2: Triển khai cài đặt hệ thống", "18", "2026-10-08", "2026-10-25", "", "", "", "40%", "Đang thực hiện", "Giai đoạn cài đặt chính"],
+        ["2.1", "Cài đặt phần mềm máy chủ & Database AVDF", "11", "2026-10-08", "2026-10-18", "2026-10-08", "", "Lê Văn C", "75%", "Đang thực hiện", "Đang cài đặt cụm DB"],
+        ["2.1.1", "Cài đặt hệ điều hành và môi trường máy chủ", "5", "2026-10-08", "2026-10-12", "2026-10-08", "2026-10-12", "Lê Văn C", "100%", "Hoàn thành", "Cấu hình OS hoàn tất"],
+        ["2.1.2", "Cấu hình phần mềm AVDF và cơ sở dữ liệu Audit", "6", "2026-10-13", "2026-10-18", "2026-10-13", "", "Lê Văn C", "50%", "Đang thực hiện", "Đang kiểm tra kết nối DB"],
+        ["2.2", "Cấu hình phân quyền & kiểm thử tích hợp", "7", "2026-10-19", "2026-10-25", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Chờ xong cài đặt máy chủ"],
+        ["2.2.1", "Phân quyền tài khoản người dùng & Chính sách Audit", "4", "2026-10-19", "2026-10-22", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Đã lập danh sách user"],
+        ["2.2.2", "Kiểm thử thu thập log và cảnh báo thời gian thực", "3", "2026-10-23", "2026-10-25", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Kịch bản kiểm thử"],
+        ["3", "Phase 3: Nghiệm thu & Chuyển giao", "6", "2026-10-26", "2026-10-31", "", "", "", "0%", "Chưa thực hiện", "Giai đoạn bàn giao"],
+        ["3.1", "Đào tạo người dùng & Chuyển giao tài liệu", "3", "2026-10-26", "2026-10-28", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Slide đào tạo"],
+        ["3.1.1", "Đào tạo cán bộ quản trị hệ thống", "2", "2026-10-26", "2026-10-27", "", "", "Trần Thị B", "0%", "Chưa thực hiện", "Giáo trình quản trị"],
+        ["3.1.2", "Bàn giao tài liệu kỹ thuật & Hướng dẫn vận hành", "1", "2026-10-28", "2026-10-28", "", "", "Nguyễn Văn A", "0%", "Chưa thực hiện", "Bộ tài liệu PDF"],
+        ["3.2", "Ký biên bản nghiệm thu đưa vào vận hành", "3", "2026-10-29", "2026-10-31", "", "", "John D.", "0%", "Chưa thực hiện", "Nghiệm thu chính thức"],
       ];
     } else {
       const syncedExportTasks = syncPlanProgressHierarchy(currentPlanTasks);
@@ -2812,14 +2862,17 @@ export default function ProjectDetailPage() {
         if (levelLabel === "Child task") displayTitle = `      ↳↳ ${displayTitle}`;
         else if (levelLabel === "Sub task") displayTitle = `    ↳ ${displayTitle}`;
         else if (levelLabel === "Main task") displayTitle = `  ${displayTitle}`;
+        const resolvedExportDates = getResolvedTaskDates(syncedExportTasks, idx);
+        const durDays = computeDurationDays(resolvedExportDates.startDate, resolvedExportDates.endDate);
 
         return [
           t.taskIndex || (isPhase ? `${idx + 1}` : `${idx + 1}.1`),
           displayTitle,
-          t.startDate || "",
-          t.endDate || "",
-          t.actualStartDate || "",
-          t.actualEndDate || "",
+          durDays !== null ? String(durDays) : "",
+          resolvedExportDates.startDate || "",
+          resolvedExportDates.endDate || "",
+          resolvedExportDates.actualStartDate || "",
+          resolvedExportDates.actualEndDate || "",
           isPhase ? "" : (t.assignee || ""),
           `${typeof t.progress === "number" ? t.progress : 0}%`,
           viStatus,
@@ -2973,8 +3026,8 @@ export default function ProjectDetailPage() {
 
         const rawIndex = getCellVal(row, ["stt", "no", "số thứ tự", "index", "taskindex", "so thu tu"]);
         const rawType = getCellVal(row, ["loại dòng", "loại", "phase", "giai đoạn", "isheader", "header", "loai dong", "loai", "level"]);
-        const rawStart = getCellVal(row, ["thời gian bắt đầu", "ngày bắt đầu", "bắt đầu", "start date", "startdate", "start", "ngay bat dau"]);
-        const rawEnd = getCellVal(row, ["thời gian kết thúc", "ngày kết thúc", "kết thúc", "hạn chót", "end date", "enddate", "end", "deadline", "ngay ket thuc"]);
+        const rawStart = getCellVal(row, ["bắt đầu kế hoạch", "thời gian bắt đầu", "ngày bắt đầu", "bắt đầu", "start date", "startdate", "start", "ngay bat dau"]);
+        const rawEnd = getCellVal(row, ["kết thúc kế hoạch", "thời gian kết thúc", "ngày kết thúc", "kết thúc", "hạn chót", "end date", "enddate", "end", "deadline", "ngay ket thuc"]);
         const rawActualStart = getCellVal(row, ["thời gian bắt đầu thực tế", "bắt đầu thực tế", "ngày bắt đầu thực tế", "actual start date", "actualstartdate", "actual start"]);
         const rawActualEnd = getCellVal(row, ["thời gian kết thúc thực tế", "kết thúc thực tế", "ngày kết thúc thực tế", "actual end date", "actualenddate", "actual end"]);
         const assignee = getCellVal(row, ["người thực hiện", "phụ trách", "nhân sự", "assignee", "assigned to", "owner", "nguoi thuc hien"]);
@@ -4939,7 +4992,34 @@ export default function ProjectDetailPage() {
                       {renderColResizeHandle("name")}
                     </th>
 
-                    {/* Cột Thời gian bắt đầu */}
+                    {/* Cột Số ngày */}
+                    <th 
+                      onClick={() => setSelectedColKey("duration")}
+                      style={{ 
+                        width: `${getColWidth("duration")}px`, 
+                        minWidth: `${getColWidth("duration")}px`,
+                        maxWidth: `${getColWidth("duration")}px`,
+                        left: isColFrozen("duration") ? `${getColLeftOffset("duration")}px` : undefined 
+                      }}
+                      className={`relative group/col py-2 px-1.5 text-center font-bold border-b-2 border-blue-950 border-r border-blue-800/80 text-[13px] sm:text-sm whitespace-nowrap cursor-pointer transition select-none ${
+                        isColFrozen("duration") ? "sticky top-0 z-30" : "sticky top-0 z-20"
+                      } ${
+                        selectedColKey === "duration" 
+                          ? "bg-[#172554] text-amber-300 ring-2 ring-inset ring-amber-400" 
+                          : "bg-[#1E40AF] text-white hover:bg-blue-800"
+                      } ${
+                        isLastFrozenCol("duration") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.25)] border-r-2 border-blue-950" : ""
+                      }`}
+                      title={`Nhấp để chọn cột Số ngày${isColFrozen("duration") ? " (Đang khóa)" : ""} - Kéo cạnh phải để đổi độ rộng`}
+                    >
+                      <div className="flex items-center justify-center gap-1">
+                        {isColFrozen("duration") && <Lock size={11} className="text-amber-300 shrink-0" />}
+                        <span>Số ngày</span>
+                      </div>
+                      {renderColResizeHandle("duration")}
+                    </th>
+
+                    {/* Cột Bắt đầu kế hoạch */}
                     <th 
                       onClick={() => setSelectedColKey("startDate")}
                       style={{ 
@@ -4957,16 +5037,16 @@ export default function ProjectDetailPage() {
                       } ${
                         isLastFrozenCol("startDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.25)] border-r-2 border-blue-950" : ""
                       }`}
-                      title={`Nhấp để chọn cột Bắt đầu${isColFrozen("startDate") ? " (Đang khóa)" : ""} - Kéo cạnh phải để đổi độ rộng`}
+                      title={`Nhấp để chọn cột Bắt đầu kế hoạch${isColFrozen("startDate") ? " (Đang khóa)" : ""} - Kéo cạnh phải để đổi độ rộng`}
                     >
                       <div className="flex items-center justify-center gap-1">
                         {isColFrozen("startDate") && <Lock size={11} className="text-amber-300 shrink-0" />}
-                        <span>Thời gian bắt đầu</span>
+                        <span>Bắt đầu kế hoạch</span>
                       </div>
                       {renderColResizeHandle("startDate")}
                     </th>
 
-                    {/* Cột Thời gian kết thúc */}
+                    {/* Cột Kết thúc kế hoạch */}
                     <th 
                       onClick={() => setSelectedColKey("endDate")}
                       style={{ 
@@ -4984,11 +5064,11 @@ export default function ProjectDetailPage() {
                       } ${
                         isLastFrozenCol("endDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.25)] border-r-2 border-blue-950" : ""
                       }`}
-                      title={`Nhấp để chọn cột Kết thúc${isColFrozen("endDate") ? " (Đang khóa)" : ""} - Kéo cạnh phải để đổi độ rộng`}
+                      title={`Nhấp để chọn cột Kết thúc kế hoạch${isColFrozen("endDate") ? " (Đang khóa)" : ""} - Kéo cạnh phải để đổi độ rộng`}
                     >
                       <div className="flex items-center justify-center gap-1">
                         {isColFrozen("endDate") && <Lock size={11} className="text-amber-300 shrink-0" />}
-                        <span>Thời gian kết thúc</span>
+                        <span>Kết thúc kế hoạch</span>
                       </div>
                       {renderColResizeHandle("endDate")}
                     </th>
@@ -5187,7 +5267,7 @@ export default function ProjectDetailPage() {
                   {isEditingPlan ? (
                     tempPlan.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="py-12 text-center text-slate-400 font-medium italic whitespace-nowrap">
+                        <td colSpan={13} className="py-12 text-center text-slate-400 font-medium italic whitespace-nowrap">
                           Chưa có công việc nào. Hãy thêm Phase, Main task hoặc Sub task bằng các nút phía trên.
                         </td>
                       </tr>
@@ -5334,6 +5414,53 @@ export default function ProjectDetailPage() {
                                   />
                                 </div>
                               </div>
+                            </td>
+
+                            {/* Duration Days (Số ngày) */}
+                            <td 
+                              style={{ 
+                                width: `${getColWidth("duration")}px`, 
+                                minWidth: `${getColWidth("duration")}px`, 
+                                maxWidth: `${getColWidth("duration")}px`,
+                                left: isColFrozen("duration") ? `${getColLeftOffset("duration")}px` : undefined 
+                              }}
+                              className={`p-1 border-b border-r border-slate-200 whitespace-nowrap text-center ${
+                                isColFrozen("duration") ? `sticky z-10 ${stickyBg}` : ""
+                              } ${
+                                isLastFrozenCol("duration") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                              }`}
+                            >
+                              {(() => {
+                                const d = getResolvedTaskDates(tempPlan, idx);
+                                const days = computeDurationDays(d.startDate, d.endDate);
+                                return d.isAuto ? (
+                                  <span
+                                    className={`text-[11px] px-1 tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-700"}`}
+                                    title={days ? `Tổng ${days} ngày (${formatDate(d.startDate)} → ${formatDate(d.endDate)})` : "Chưa có ngày kế hoạch"}
+                                  >
+                                    {days !== null ? days : "—"}
+                                  </span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    defaultValue={days !== null ? String(days) : ""}
+                                    key={`${task.id || idx}-temp-dur-${d.startDate}-${d.endDate}`}
+                                    disabled={!d.startDate && !d.endDate}
+                                    onBlur={(e) => handleDurationDaysChange(idx, e.target.value, true)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                    }}
+                                    placeholder="—"
+                                    title={
+                                      d.startDate || d.endDate
+                                        ? "Số ngày kế hoạch (nhập số ngày để tự tính Kết thúc kế hoạch)"
+                                        : "Nhập ngày bắt đầu/kết thúc kế hoạch trước"
+                                    }
+                                    className="w-full px-1 py-1 border border-slate-200 rounded-lg text-xs text-center tabular-nums bg-white text-slate-700 outline-none disabled:bg-transparent disabled:border-transparent disabled:text-slate-400"
+                                  />
+                                );
+                              })()}
                             </td>
 
                             {/* Start Date */}
@@ -5623,7 +5750,7 @@ export default function ProjectDetailPage() {
                     // READ ONLY VIEW
                     currentPlanTasks.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="py-12 text-center text-slate-400 font-medium italic whitespace-nowrap">
+                        <td colSpan={13} className="py-12 text-center text-slate-400 font-medium italic whitespace-nowrap">
                           Chưa có công việc nào được thiết lập. Hãy bấm &quot;+ Task&quot; hoặc &quot;Nhập&quot; để bắt đầu.
                         </td>
                       </tr>
@@ -5863,11 +5990,55 @@ export default function ProjectDetailPage() {
                               )}
                             </td>
 
-                            {/* Start Date, End Date, Actual Start Date, Actual End Date (auto min/max for parent tasks) */}
+                            {/* Duration, Start Date, End Date, Actual Start Date, Actual End Date (auto min/max for parent tasks) */}
                             {(() => {
                               const resolvedDates = getResolvedTaskDates(currentPlanTasks, idx);
+                              const durationDays = computeDurationDays(resolvedDates.startDate, resolvedDates.endDate);
                               return (
                                 <>
+                                  {/* Số ngày */}
+                                  <td 
+                                    style={{ 
+                                      width: `${getColWidth("duration")}px`, 
+                                      minWidth: `${getColWidth("duration")}px`, 
+                                      maxWidth: `${getColWidth("duration")}px`, 
+                                      left: isColFrozen("duration") ? `${getColLeftOffset("duration")}px` : undefined 
+                                    }}
+                                    className={`py-1 px-1 border-b border-r border-slate-200 text-slate-700 font-medium text-center whitespace-nowrap ${
+                                      isColFrozen("duration") ? `sticky z-10 ${stickyBg}` : ""
+                                    } ${
+                                      isLastFrozenCol("duration") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
+                                    }`}
+                                  >
+                                    {resolvedDates.isAuto ? (
+                                      <span
+                                        className={`text-xs tabular-nums ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
+                                        title={durationDays ? `Tổng ${durationDays} ngày (${formatDate(resolvedDates.startDate)} → ${formatDate(resolvedDates.endDate)})` : "Chưa có ngày kế hoạch"}
+                                      >
+                                        {durationDays !== null ? durationDays : "—"}
+                                      </span>
+                                    ) : (
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        defaultValue={durationDays !== null ? String(durationDays) : ""}
+                                        key={`${task.id || idx}-dur-${resolvedDates.startDate}-${resolvedDates.endDate}`}
+                                        disabled={!resolvedDates.startDate && !resolvedDates.endDate}
+                                        onBlur={(e) => handleDurationDaysChange(idx, e.target.value, false)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                        }}
+                                        placeholder="—"
+                                        title={
+                                          resolvedDates.startDate || resolvedDates.endDate
+                                            ? `${durationDays ?? "—"} ngày — bấm sửa số ngày để tự tính lại Kết thúc kế hoạch`
+                                            : "Điền Bắt đầu kế hoạch để tính số ngày"
+                                        }
+                                        className="w-full px-1 py-0.5 text-center text-xs font-medium tabular-nums text-slate-700 bg-transparent hover:bg-slate-100/70 focus:bg-white focus:ring-1 focus:ring-blue-400 border border-transparent focus:border-blue-400 rounded outline-none transition disabled:cursor-default disabled:hover:bg-transparent disabled:text-slate-400"
+                                      />
+                                    )}
+                                  </td>
+
                                   {/* Start Date */}
                                   <td 
                                     style={{ 
