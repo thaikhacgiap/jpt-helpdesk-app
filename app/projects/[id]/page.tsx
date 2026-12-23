@@ -314,6 +314,26 @@ function MoveRowInput({
   );
 }
 
+// Helper: detect if a date string (YYYY-MM-DD or DD/MM/YYYY) falls on Saturday or Sunday
+function getWeekendDayLabel(valStr?: string | null): "Thứ 7" | "Chủ Nhật" | null {
+  if (!valStr) return null;
+  const str = String(valStr).trim();
+  let iso = "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    iso = str.slice(0, 10);
+  } else {
+    const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+    if (dmy) iso = `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  if (!iso) return null;
+  const d = new Date(`${iso}T00:00:00`);
+  if (isNaN(d.getTime())) return null;
+  const dow = d.getDay();
+  if (dow === 6) return "Thứ 7";
+  if (dow === 0) return "Chủ Nhật";
+  return null;
+}
+
 // Click-to-edit Date Cell
 function InlineDateCell({
   value,
@@ -348,6 +368,7 @@ function InlineDateCell({
   };
 
   const isoValue = normalizeToIso(value);
+  const weekendLabel = getWeekendDayLabel(isoValue);
 
   const formatDisplay = (valStr?: string) => {
     const iso = normalizeToIso(valStr);
@@ -367,6 +388,8 @@ function InlineDateCell({
         ref={inputRef}
         type="date"
         defaultValue={isoValue}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
         onChange={(e) => {
           onChange(e.target.value);
         }}
@@ -379,18 +402,36 @@ function InlineDateCell({
             setIsEditing(false);
           }
         }}
-        className="w-full px-1.5 py-0.5 border border-blue-500 rounded text-xs text-slate-800 bg-white outline-none cursor-pointer text-center shadow-xs"
+        className={`w-full px-1.5 py-0.5 border border-blue-500 rounded text-xs bg-white outline-none cursor-pointer text-center shadow-xs ${
+          weekendLabel ? "text-red-700 font-bold" : "text-slate-800"
+        }`}
       />
     );
   }
 
   return (
     <div
-      onClick={() => setIsEditing(true)}
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsEditing(true);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
       className="cursor-pointer py-1 px-1.5 rounded hover:bg-blue-50/80 border border-transparent hover:border-blue-300 transition text-center select-none"
-      title="Bấm vào để thay đổi thời gian"
+      title={
+        weekendLabel
+          ? `Rơi vào ${weekendLabel} — Bấm vào để thay đổi thời gian`
+          : "Bấm vào để thay đổi thời gian"
+      }
     >
-      <span className={isoValue ? "text-slate-700 font-medium text-xs" : "text-slate-400 text-xs"}>
+      <span
+        className={
+          isoValue
+            ? weekendLabel
+              ? "text-red-700 font-bold text-xs"
+              : "text-slate-700 font-medium text-xs"
+            : "text-slate-400 text-xs"
+        }
+      >
         {isoValue ? formatDisplay(isoValue) : "—"}
       </span>
     </div>
@@ -5958,17 +5999,19 @@ export default function ProjectDetailPage() {
                             >
                               {(() => {
                                 const d = getResolvedTaskDates(tempPlan, idx);
+                                const wk = getWeekendDayLabel(d.startDate);
                                 return d.isAuto ? (
                                   <span
-                                    className={`text-[11px] px-1.5 py-1 ${isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
-                                    title="Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"
+                                    className={`text-[11px] px-1.5 py-1 ${wk ? "font-bold text-red-700" : isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
+                                    title={wk ? `Rơi vào ${wk} — Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con` : "Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"}
                                   >
                                     {formatDate(d.startDate) || '—'}
                                   </span>
                                 ) : (
                                   <input type="date" value={d.startDate}
                                     onChange={(e) => handleTempTaskChange(idx, "startDate", e.target.value)}
-                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                    title={wk ? `Rơi vào ${wk}` : undefined}
+                                    className={`w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white outline-none ${wk ? "text-red-700 font-bold" : "text-slate-700"}`}
                                   />
                                 );
                               })()}
@@ -5990,17 +6033,19 @@ export default function ProjectDetailPage() {
                             >
                               {(() => {
                                 const d = getResolvedTaskDates(tempPlan, idx);
+                                const wk = getWeekendDayLabel(d.endDate);
                                 return d.isAuto ? (
                                   <span
-                                    className={`text-[11px] px-1.5 py-1 ${isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
-                                    title="Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"
+                                    className={`text-[11px] px-1.5 py-1 ${wk ? "font-bold text-red-700" : isPhase ? "font-semibold text-blue-900" : "font-semibold text-slate-700"}`}
+                                    title={wk ? `Rơi vào ${wk} — Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con` : "Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"}
                                   >
                                     {formatDate(d.endDate) || '—'}
                                   </span>
                                 ) : (
                                   <input type="date" value={d.endDate}
                                     onChange={(e) => handleTempTaskChange(idx, "endDate", e.target.value)}
-                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                    title={wk ? `Rơi vào ${wk}` : undefined}
+                                    className={`w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white outline-none ${wk ? "text-red-700 font-bold" : "text-slate-700"}`}
                                   />
                                 );
                               })()}
@@ -6022,17 +6067,19 @@ export default function ProjectDetailPage() {
                             >
                               {(() => {
                                 const d = getResolvedTaskDates(tempPlan, idx);
+                                const wk = getWeekendDayLabel(d.actualStartDate);
                                 return d.isAuto ? (
                                   <span
-                                    className="text-[11px] px-1.5 text-slate-600 font-medium"
-                                    title="Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"
+                                    className={`text-[11px] px-1.5 ${wk ? "text-red-700 font-bold" : "text-slate-600 font-medium"}`}
+                                    title={wk ? `Rơi vào ${wk} — Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con` : "Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"}
                                   >
                                     {formatDate(d.actualStartDate) || '—'}
                                   </span>
                                 ) : (
                                   <input type="date" value={d.actualStartDate}
                                     onChange={(e) => handleTempTaskChange(idx, "actualStartDate", e.target.value)}
-                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                    title={wk ? `Rơi vào ${wk}` : undefined}
+                                    className={`w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white outline-none ${wk ? "text-red-700 font-bold" : "text-slate-700"}`}
                                   />
                                 );
                               })()}
@@ -6054,17 +6101,19 @@ export default function ProjectDetailPage() {
                             >
                               {(() => {
                                 const d = getResolvedTaskDates(tempPlan, idx);
+                                const wk = getWeekendDayLabel(d.actualEndDate);
                                 return d.isAuto ? (
                                   <span
-                                    className="text-[11px] px-1.5 py-1 text-emerald-600 font-bold"
-                                    title="Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"
+                                    className={`text-[11px] px-1.5 py-1 font-bold ${wk ? "text-red-700" : "text-emerald-600"}`}
+                                    title={wk ? `Rơi vào ${wk} — Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành` : "Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"}
                                   >
                                     {d.actualEndDate ? formatDate(d.actualEndDate) : '—'}
                                   </span>
                                 ) : (
                                   <input type="date" value={d.actualEndDate}
                                     onChange={(e) => handleTempTaskChange(idx, "actualEndDate", e.target.value)}
-                                    className="w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 outline-none"
+                                    title={wk ? `Rơi vào ${wk}` : undefined}
+                                    className={`w-full px-1.5 py-1 border border-slate-200 rounded-lg text-xs bg-white outline-none ${wk ? "text-red-700 font-bold" : "text-slate-700"}`}
                                   />
                                 );
                               })()}
@@ -6534,14 +6583,17 @@ export default function ProjectDetailPage() {
                                       isLastFrozenCol("startDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                                     }`}
                                   >
-                                    {resolvedDates.isAuto ? (
-                                      <span
-                                        className={`text-xs ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
-                                        title="Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"
-                                      >
-                                        {formatDate(resolvedDates.startDate) || '—'}
-                                      </span>
-                                    ) : (
+                                    {resolvedDates.isAuto ? (() => {
+                                      const wk = getWeekendDayLabel(resolvedDates.startDate);
+                                      return (
+                                        <span
+                                          className={`text-xs ${wk ? "font-bold text-red-700" : isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
+                                          title={wk ? `Rơi vào ${wk} — Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con` : "Tự động lấy thời gian bắt đầu nhỏ nhất (Min) từ các công việc con"}
+                                        >
+                                          {formatDate(resolvedDates.startDate) || '—'}
+                                        </span>
+                                      );
+                                    })() : (
                                       <InlineDateCell
                                         value={resolvedDates.startDate}
                                         onChange={(val) => handleInlineTaskFieldChange(idx, "startDate", val)}
@@ -6563,14 +6615,17 @@ export default function ProjectDetailPage() {
                                       isLastFrozenCol("endDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                                     }`}
                                   >
-                                    {resolvedDates.isAuto ? (
-                                      <span
-                                        className={`text-xs ${isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
-                                        title="Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"
-                                      >
-                                        {formatDate(resolvedDates.endDate) || '—'}
-                                      </span>
-                                    ) : (
+                                    {resolvedDates.isAuto ? (() => {
+                                      const wk = getWeekendDayLabel(resolvedDates.endDate);
+                                      return (
+                                        <span
+                                          className={`text-xs ${wk ? "font-bold text-red-700" : isPhase ? "font-bold text-blue-900" : "font-semibold text-slate-800"}`}
+                                          title={wk ? `Rơi vào ${wk} — Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con` : "Tự động lấy thời gian kết thúc lớn nhất (Max) từ các công việc con"}
+                                        >
+                                          {formatDate(resolvedDates.endDate) || '—'}
+                                        </span>
+                                      );
+                                    })() : (
                                       <InlineDateCell
                                         value={resolvedDates.endDate}
                                         onChange={(val) => handleInlineTaskFieldChange(idx, "endDate", val)}
@@ -6592,14 +6647,23 @@ export default function ProjectDetailPage() {
                                       isLastFrozenCol("actualStartDate") ? "shadow-[3px_0_6px_-2px_rgba(0,0,0,0.15)] border-r-2 border-slate-300" : ""
                                     }`}
                                   >
-                                    {resolvedDates.isAuto ? (
-                                      <span
-                                        className={resolvedDates.actualStartDate ? "text-slate-700 font-medium text-xs" : "text-slate-400 text-xs"}
-                                        title="Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"
-                                      >
-                                        {formatDate(resolvedDates.actualStartDate) || '—'}
-                                      </span>
-                                    ) : (
+                                    {resolvedDates.isAuto ? (() => {
+                                      const wk = getWeekendDayLabel(resolvedDates.actualStartDate);
+                                      return (
+                                        <span
+                                          className={
+                                            resolvedDates.actualStartDate
+                                              ? wk
+                                                ? "text-red-700 font-bold text-xs"
+                                                : "text-slate-700 font-medium text-xs"
+                                              : "text-slate-400 text-xs"
+                                          }
+                                          title={wk ? `Rơi vào ${wk} — Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con` : "Tự động lấy ngày bắt đầu thực tế sớm nhất (Min) từ các công việc con"}
+                                        >
+                                          {formatDate(resolvedDates.actualStartDate) || '—'}
+                                        </span>
+                                      );
+                                    })() : (
                                       <InlineDateCell
                                         value={resolvedDates.actualStartDate}
                                         onChange={(val) => handleInlineTaskFieldChange(idx, "actualStartDate", val)}
@@ -6622,14 +6686,17 @@ export default function ProjectDetailPage() {
                                     }`}
                                   >
                                     {resolvedDates.isAuto ? (
-                                      resolvedDates.actualEndDate ? (
-                                        <span
-                                          className="text-emerald-700 font-bold text-xs"
-                                          title="Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"
-                                        >
-                                          {formatDate(resolvedDates.actualEndDate)}
-                                        </span>
-                                      ) : (
+                                      resolvedDates.actualEndDate ? (() => {
+                                        const wk = getWeekendDayLabel(resolvedDates.actualEndDate);
+                                        return (
+                                          <span
+                                            className={`font-bold text-xs ${wk ? "text-red-700" : "text-emerald-700"}`}
+                                            title={wk ? `Rơi vào ${wk} — Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành` : "Tự động lấy ngày kết thúc thực tế lớn nhất (Max) khi toàn bộ công việc con hoàn thành"}
+                                          >
+                                            {formatDate(resolvedDates.actualEndDate)}
+                                          </span>
+                                        );
+                                      })() : (
                                         <span className="text-slate-400 text-xs">—</span>
                                       )
                                     ) : (
@@ -8232,26 +8299,40 @@ export default function ProjectDetailPage() {
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           Ngày bắt đầu (Kế hoạch)
                         </label>
-                        <input
-                          type="date"
-                          disabled={modalDates.isAuto}
-                          value={modalDates.isAuto ? modalDates.startDate : (normalizeDateInput(taskDetailForm.startDate) || '')}
-                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, startDate: e.target.value } : null)}
-                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
-                        />
+                        {(() => {
+                          const val = modalDates.isAuto ? modalDates.startDate : (normalizeDateInput(taskDetailForm.startDate) || '');
+                          const wk = getWeekendDayLabel(val);
+                          return (
+                            <input
+                              type="date"
+                              disabled={modalDates.isAuto}
+                              value={val}
+                              onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, startDate: e.target.value } : null)}
+                              title={wk ? `Rơi vào ${wk}` : undefined}
+                              className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 cursor-not-allowed" : "bg-white"} ${wk ? "text-red-700 font-bold" : modalDates.isAuto ? "text-slate-500" : "text-slate-800"}`}
+                            />
+                          );
+                        })()}
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           Ngày kết thúc (Kế hoạch)
                         </label>
-                        <input
-                          type="date"
-                          disabled={modalDates.isAuto}
-                          value={modalDates.isAuto ? modalDates.endDate : (normalizeDateInput(taskDetailForm.endDate) || '')}
-                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, endDate: e.target.value } : null)}
-                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
-                        />
+                        {(() => {
+                          const val = modalDates.isAuto ? modalDates.endDate : (normalizeDateInput(taskDetailForm.endDate) || '');
+                          const wk = getWeekendDayLabel(val);
+                          return (
+                            <input
+                              type="date"
+                              disabled={modalDates.isAuto}
+                              value={val}
+                              onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, endDate: e.target.value } : null)}
+                              title={wk ? `Rơi vào ${wk}` : undefined}
+                              className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 cursor-not-allowed" : "bg-white"} ${wk ? "text-red-700 font-bold" : modalDates.isAuto ? "text-slate-500" : "text-slate-800"}`}
+                            />
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -8261,26 +8342,40 @@ export default function ProjectDetailPage() {
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           Ngày bắt đầu thực tế
                         </label>
-                        <input
-                          type="date"
-                          disabled={modalDates.isAuto}
-                          value={modalDates.isAuto ? modalDates.actualStartDate : (normalizeDateInput(taskDetailForm.actualStartDate) || '')}
-                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualStartDate: e.target.value } : null)}
-                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
-                        />
+                        {(() => {
+                          const val = modalDates.isAuto ? modalDates.actualStartDate : (normalizeDateInput(taskDetailForm.actualStartDate) || '');
+                          const wk = getWeekendDayLabel(val);
+                          return (
+                            <input
+                              type="date"
+                              disabled={modalDates.isAuto}
+                              value={val}
+                              onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualStartDate: e.target.value } : null)}
+                              title={wk ? `Rơi vào ${wk}` : undefined}
+                              className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 cursor-not-allowed" : "bg-white"} ${wk ? "text-red-700 font-bold" : modalDates.isAuto ? "text-slate-500" : "text-slate-800"}`}
+                            />
+                          );
+                        })()}
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           Ngày kết thúc thực tế
                         </label>
-                        <input
-                          type="date"
-                          disabled={modalDates.isAuto}
-                          value={modalDates.isAuto ? modalDates.actualEndDate : (normalizeDateInput(taskDetailForm.actualEndDate) || '')}
-                          onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualEndDate: e.target.value } : null)}
-                          className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white text-slate-800"}`}
-                        />
+                        {(() => {
+                          const val = modalDates.isAuto ? modalDates.actualEndDate : (normalizeDateInput(taskDetailForm.actualEndDate) || '');
+                          const wk = getWeekendDayLabel(val);
+                          return (
+                            <input
+                              type="date"
+                              disabled={modalDates.isAuto}
+                              value={val}
+                              onChange={(e) => setTaskDetailForm(prev => prev ? { ...prev, actualEndDate: e.target.value } : null)}
+                              title={wk ? `Rơi vào ${wk}` : undefined}
+                              className={`w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 ${modalDates.isAuto ? "bg-slate-100 cursor-not-allowed" : "bg-white"} ${wk ? "text-red-700 font-bold" : modalDates.isAuto ? "text-slate-500" : "text-slate-800"}`}
+                            />
+                          );
+                        })()}
                       </div>
                     </div>
                   </>
