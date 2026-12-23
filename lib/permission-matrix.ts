@@ -103,21 +103,41 @@ export const SETTING_KEY_GRANULAR_PERMS = "group_granular_permissions";
 
 export type GroupPresetKind = "admin" | "bod" | "sc_pm" | "technical" | "customer" | "custom";
 
+export const SYSTEM_DEFAULT_GROUP_IDS = ["g-admin", "g-1", "g-2", "g-3", "g-4"] as const;
+
+export function sortGroupsForDisplay<T extends Pick<UserGroup, "id" | "name">>(groups: T[]): T[] {
+  const order: Record<string, number> = {
+    "g-admin": 0,
+    "g-1": 1,
+    "g-2": 2,
+    "g-3": 3,
+    "g-4": 4,
+  };
+  return [...groups].sort((a, b) => {
+    const oa = order[a.id] ?? 99;
+    const ob = order[b.id] ?? 99;
+    if (oa !== ob) return oa - ob;
+    return (a.name || "").localeCompare(b.name || "", "vi");
+  });
+}
+
 export function detectGroupPresetKind(group: Pick<UserGroup, "role" | "name" | "id">): GroupPresetKind {
   const n = (group.name || "").toLowerCase();
-  if (group.role === "Admin") {
-    // Allow distinguishing dedicated Ban Giám Đốc (BOD) vs System Admin
-    if ((n.includes("giám đốc") || n.includes("giam doc") || n.includes("bod")) && !n.includes("admin") && !n.includes("quản trị")) {
-      // Keep g-1 as full Admin unless a separate BOD group is created; for Admin role with g-1 it's full admin
-      if (group.id === "g-1") return "admin";
-      return "bod";
-    }
+  if (group.id === "g-admin") return "admin";
+  if (group.id === "g-1") return "bod";
+  if (group.id === "g-2") return "sc_pm";
+  if (group.id === "g-3") return "technical";
+  if (group.id === "g-4") return "customer";
+
+  if ((n.includes("giám đốc") || n.includes("giam doc") || n.includes("bod")) && !n.includes("admin") && !n.includes("quản trị")) {
+    return "bod";
+  }
+  if (group.role === "Admin" && (n.includes("admin") || n.includes("quản trị") || n.includes("quan tri"))) {
     return "admin";
   }
-  if (n.includes("giám đốc") || n.includes("giam doc") || n.includes("bod")) return "bod";
   if (group.role === "PM") return "sc_pm";
   if (group.role === "Technical") {
-    if (group.id !== "g-3" && !n.includes("kỹ thuật") && !n.includes("ky thuat") && !n.includes("support")) {
+    if (!n.includes("kỹ thuật") && !n.includes("ky thuat") && !n.includes("support")) {
       return "custom";
     }
     return "technical";
@@ -172,6 +192,9 @@ export function buildDefaultGrantsForGroup(group: Pick<UserGroup, "role" | "name
 }
 
 export function deriveMenuPathsFromGrants(grants: GroupGrantMap, role: UserGroup["role"]): string[] {
+  if (role === "Customer") {
+    return ["/portal"];
+  }
   if (role === "Admin") {
     return Array.from(
       new Set([

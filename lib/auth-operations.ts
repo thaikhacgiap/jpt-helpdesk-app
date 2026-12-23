@@ -42,30 +42,37 @@ export interface UserGroup {
 
 const SEED_GROUPS: UserGroup[] = [
   {
+    id: "g-admin",
+    name: "Admin",
+    description: "Quản trị hệ thống toàn quyền (Người dùng, phân quyền, email, backup/restore, AI Agent)",
+    role: "Admin",
+    permissions: ["/dashboard", "/my-work", "/team-work", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/opportunities", "/contacts", "/nhan-su", "/contracts", "/sla", "/users", "/system", "/settings", "/portal"]
+  },
+  {
     id: "g-1",
     name: "Ban Giám Đốc",
-    description: "Quyền quản lý toàn diện hệ thống IT Helpdesk",
-    role: "Admin",
-    permissions: ["/dashboard", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/opportunities", "/contacts", "/nhan-su", "/contracts", "/sla", "/users", "/settings"]
+    description: "Xem tổng thể toàn công ty, công việc các team, báo cáo dự án, hợp đồng, SLA và nhân sự",
+    role: "PM",
+    permissions: ["/dashboard", "/my-work", "/team-work", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/contacts", "/opportunities", "/contracts", "/sla", "/nhan-su", "/users", "/settings", "/system"]
   },
   {
     id: "g-2",
-    name: "Quản lý Dự án (PM)",
-    description: "Cấp độ quản lý phân phối dự án và theo dõi hợp đồng",
+    name: "Quản lý-Điều phối Dự án (SC-PM)",
+    description: "Điều phối yêu cầu (CR/SR/TR), tạo & phân công Ticket, quản lý bảo trì, dự án, hợp đồng & SLA",
     role: "PM",
-    permissions: ["/dashboard", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/opportunities", "/contracts", "/notifications"]
+    permissions: ["/dashboard", "/my-work", "/team-work", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/contacts", "/opportunities", "/contracts", "/sla", "/nhan-su", "/portal"]
   },
   {
     id: "g-3",
     name: "Đội Kỹ thuật & Support",
-    description: "Nhóm kỹ thuật tiếp nhận vé hỗ trợ, triển khai bảo trì và theo dõi dự án",
+    description: "Xử lý Ticket, bảo trì, dự án theo team; không tạo mới Ticket/SR, chỉ tạo Task Request (TR)",
     role: "Technical",
-    permissions: ["/dashboard", "/requests", "/tickets", "/maintenance", "/projects"]
+    permissions: ["/dashboard", "/my-work", "/team-work", "/requests", "/tickets", "/maintenance", "/projects", "/customers", "/contacts", "/contracts", "/sla"]
   },
   {
     id: "g-4",
     name: "Khách hàng Doanh nghiệp",
-    description: "Cổng thông tin tự phục vụ dành cho đối tác, khách hàng",
+    description: "Cổng thông tin tự phục vụ dành cho đối tác, khách hàng (/portal)",
     role: "Customer",
     permissions: ["/portal"]
   }
@@ -145,19 +152,33 @@ export async function fetchGroups(forceRefresh: boolean = false): Promise<UserGr
         console.error("Error fetching user groups:", error);
         return SEED_GROUPS;
       }
-      return (data || []).map((g: any) => {
-        const perms: string[] = Array.isArray(g.permissions) ? [...g.permissions] : [];
-        // Đảm bảo nhóm Kỹ thuật & Support có quyền truy cập Dự án (/projects)
-        if (g.role === "Technical" && !perms.includes("/projects")) {
-          perms.push("/projects");
-          supabase
-            .from("user_groups")
-            .update({ permissions: perms })
-            .eq("id", g.id)
-            .then(() => {});
-        }
-        return { ...g, permissions: perms };
-      });
+      const order: Record<string, number> = {
+        "g-admin": 0,
+        "g-1": 1,
+        "g-2": 2,
+        "g-3": 3,
+        "g-4": 4,
+      };
+      return (data || [])
+        .map((g: any) => {
+          const perms: string[] = Array.isArray(g.permissions) ? [...g.permissions] : [];
+          // Đảm bảo nhóm Kỹ thuật & Support có quyền truy cập Dự án (/projects)
+          if (g.role === "Technical" && !perms.includes("/projects")) {
+            perms.push("/projects");
+            supabase
+              .from("user_groups")
+              .update({ permissions: perms })
+              .eq("id", g.id)
+              .then(() => {});
+          }
+          return { ...g, permissions: perms };
+        })
+        .sort((a: any, b: any) => {
+          const oa = order[a.id] ?? 99;
+          const ob = order[b.id] ?? 99;
+          if (oa !== ob) return oa - ob;
+          return (a.name || "").localeCompare(b.name || "", "vi");
+        });
     },
     300,
     forceRefresh
@@ -837,7 +858,7 @@ export async function updateGroup(id: string, updates: Partial<UserGroup>): Prom
 }
 
 export async function deleteGroup(id: string): Promise<{ success: boolean; error?: string }> {
-  if (["g-1", "g-2", "g-3", "g-4"].includes(id)) {
+  if (["g-admin", "g-1", "g-2", "g-3", "g-4"].includes(id)) {
     return { success: false, error: "Không thể xóa các nhóm mặc định của hệ thống." };
   }
 

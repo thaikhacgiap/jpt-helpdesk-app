@@ -37,6 +37,8 @@ import {
   PERMISSION_MODULES,
   PermLevel,
   saveGroupGranularPermissions,
+  sortGroupsForDisplay,
+  SYSTEM_DEFAULT_GROUP_IDS,
 } from "@/lib/permission-matrix";
 import {
   Bell,
@@ -186,19 +188,20 @@ export default function GroupPermissions() {
         fetchAllGroupEmailPermissions(forceRefresh),
       ]);
 
-      setGroups(loadedGroups);
+      const sortedGroups = sortGroupsForDisplay(loadedGroups);
+      setGroups(sortedGroups);
       setUsers(loadedUsers);
       setAllGranular(loadedGranular);
       setAllEmailPerms(loadedEmailPerms);
 
       const targetId =
         preferredGroupId ||
-        (activeGroupId && loadedGroups.some((g) => g.id === activeGroupId)
+        (activeGroupId && sortedGroups.some((g) => g.id === activeGroupId)
           ? activeGroupId
-          : loadedGroups[0]?.id || "");
+          : sortedGroups[0]?.id || "");
 
       setActiveGroupId(targetId);
-      const targetGroup = loadedGroups.find((g) => g.id === targetId);
+      const targetGroup = sortedGroups.find((g) => g.id === targetId);
       if (targetGroup) {
         const savedG = loadedGranular[targetGroup.id];
         setCurrentGrants(
@@ -600,7 +603,7 @@ export default function GroupPermissions() {
           {groups.map((group) => {
             const isSelected = activeGroup?.id === group.id;
             const memberCount = getMemberCount(group.id);
-            const isSystemDefault = ["g-1", "g-2", "g-3", "g-4"].includes(group.id);
+            const isSystemDefault = (SYSTEM_DEFAULT_GROUP_IDS as readonly string[]).includes(group.id);
 
             return (
               <div

@@ -285,11 +285,13 @@ function UsersPageContent() {
     if (ns) {
       // Find optimal role/group based on bo_phan
       const boPhan = (ns.bo_phan || "").toLowerCase();
-      let matchedGroup = groups.find(g => g.role === "Technical");
-      if (boPhan.includes("giám đốc") || boPhan.includes("quản trị") || boPhan.includes("admin")) {
-        matchedGroup = groups.find(g => g.role === "Admin") || matchedGroup;
+      let matchedGroup = groups.find(g => g.id === "g-3") || groups.find(g => g.role === "Technical");
+      if (boPhan.includes("quản trị") || boPhan.includes("admin")) {
+        matchedGroup = groups.find(g => g.id === "g-admin") || groups.find(g => g.role === "Admin") || matchedGroup;
+      } else if (boPhan.includes("giám đốc")) {
+        matchedGroup = groups.find(g => g.id === "g-1") || matchedGroup;
       } else if (boPhan.includes("dự án") || boPhan.includes("pm") || boPhan.includes("quản lý")) {
-        matchedGroup = groups.find(g => g.role === "PM") || matchedGroup;
+        matchedGroup = groups.find(g => g.id === "g-2") || groups.find(g => g.role === "PM") || matchedGroup;
       }
 
       setCreateForm(prev => ({
