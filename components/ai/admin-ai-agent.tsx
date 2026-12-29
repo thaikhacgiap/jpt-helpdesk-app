@@ -1276,18 +1276,24 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                     </div>
                   </div>
 
-                  {/* Preview Table */}
+                  {/* Preview Table (matching exact M-Plan / S-Plan 11 columns) */}
                   <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                     <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
-                      <table className="w-full text-left border-collapse text-[11px] min-w-[640px]">
+                      <table className="w-full text-left border-collapse text-[11px] min-w-[960px]">
                         <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-600 font-semibold">
                           <tr>
                             <th className="py-1.5 px-2 w-12 border-r border-slate-200/70">STT</th>
-                            <th className="py-1.5 px-2 w-16 border-r border-slate-200/70">Cấp</th>
+                            <th className="py-1.5 px-2 w-14 border-r border-slate-200/70">Cấp</th>
                             <th className="py-1.5 px-2 border-r border-slate-200/70">Công việc</th>
-                            <th className="py-1.5 px-2 w-28 border-r border-slate-200/70">Phụ trách</th>
-                            <th className="py-1.5 px-2 w-28 border-r border-slate-200/70">Kế hoạch</th>
-                            <th className="py-1.5 px-2 w-12 border-r border-slate-200/70 text-center">%</th>
+                            <th className="py-1.5 px-1.5 w-14 border-r border-slate-200/70 text-center">Số ngày</th>
+                            <th className="py-1.5 px-2 w-24 border-r border-slate-200/70 text-center">Bắt đầu kế hoạch</th>
+                            <th className="py-1.5 px-2 w-24 border-r border-slate-200/70 text-center">Kết thúc kế hoạch</th>
+                            <th className="py-1.5 px-2 w-20 border-r border-slate-200/70 text-center">Bắt đầu TT</th>
+                            <th className="py-1.5 px-2 w-20 border-r border-slate-200/70 text-center">Kết thúc TT</th>
+                            <th className="py-1.5 px-2 w-28 border-r border-slate-200/70">Người thực hiện</th>
+                            <th className="py-1.5 px-1.5 w-12 border-r border-slate-200/70 text-center">%</th>
+                            <th className="py-1.5 px-2 w-24 border-r border-slate-200/70 text-center">Trạng thái</th>
+                            <th className="py-1.5 px-2 w-28 border-r border-slate-200/70">Ghi chú</th>
                             <th className="py-1.5 px-1.5 w-8 text-center" />
                           </tr>
                         </thead>
@@ -1295,6 +1301,28 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                           {previewTasks.map((t, idx) => {
                             const isPhase = t.level === "phase";
                             const isSub = t.level === "sub" || t.level === "child";
+                            const calcWorkdays = () => {
+                              if (!t.startDate || !t.endDate) return null;
+                              const s = new Date(`${t.startDate.slice(0, 10)}T00:00:00`);
+                              const e = new Date(`${t.endDate.slice(0, 10)}T00:00:00`);
+                              if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return null;
+                              let wd = 0;
+                              let cal = 0;
+                              const c = new Date(s);
+                              while (c <= e) {
+                                cal++;
+                                if (c.getDay() !== 0 && c.getDay() !== 6) wd++;
+                                c.setDate(c.getDate() + 1);
+                              }
+                              return wd > 0 ? wd : cal;
+                            };
+                            const dur = calcWorkdays();
+                            const statusVi =
+                              t.status === "Completed"
+                                ? "Hoàn thành"
+                                : t.status === "In Progress"
+                                ? "Đang thực hiện"
+                                : "Chưa thực hiện";
                             return (
                               <tr
                                 key={t.id}
@@ -1323,13 +1351,28 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                                   </span>
                                 </td>
                                 <td
-                                  className="py-1 px-2 border-r border-slate-200/60 max-w-[280px] truncate"
-                                  title={t.notes ? `${t.title}\nGhi chú: ${t.notes}` : t.title}
+                                  className="py-1 px-2 border-r border-slate-200/60 max-w-[240px] truncate"
+                                  title={t.title}
                                 >
                                   <span className={isSub ? "pl-3" : ""}>
                                     {isSub ? "↳ " : ""}
                                     {t.title}
                                   </span>
+                                </td>
+                                <td className="py-1 px-1.5 border-r border-slate-200/60 text-center tabular-nums text-[10.5px] text-slate-700">
+                                  {dur !== null ? dur : <span className="text-slate-400">—</span>}
+                                </td>
+                                <td className="py-1 px-2 border-r border-slate-200/60 text-center whitespace-nowrap tabular-nums text-[10.5px] text-slate-600">
+                                  {fmtShortDate(t.startDate)}
+                                </td>
+                                <td className="py-1 px-2 border-r border-slate-200/60 text-center whitespace-nowrap tabular-nums text-[10.5px] text-slate-600">
+                                  {fmtShortDate(t.endDate)}
+                                </td>
+                                <td className="py-1 px-2 border-r border-slate-200/60 text-center whitespace-nowrap tabular-nums text-[10.5px] text-slate-600">
+                                  {fmtShortDate(t.actualStartDate)}
+                                </td>
+                                <td className="py-1 px-2 border-r border-slate-200/60 text-center whitespace-nowrap tabular-nums text-[10.5px] text-slate-600">
+                                  {fmtShortDate(t.actualEndDate)}
                                 </td>
                                 <td
                                   className="py-1 px-2 border-r border-slate-200/60 max-w-[110px] truncate whitespace-nowrap"
@@ -1337,13 +1380,17 @@ export default function AdminAiAgent({ user }: { user: UserSession | null }) {
                                 >
                                   {t.assignee || <span className="text-slate-400">—</span>}
                                 </td>
-                                <td className="py-1 px-2 border-r border-slate-200/60 whitespace-nowrap tabular-nums text-[10.5px] text-slate-600">
-                                  {t.startDate || t.endDate
-                                    ? `${fmtShortDate(t.startDate)} → ${fmtShortDate(t.endDate)}`
-                                    : "—"}
-                                </td>
-                                <td className="py-1 px-2 border-r border-slate-200/60 text-center tabular-nums">
+                                <td className="py-1 px-1.5 border-r border-slate-200/60 text-center tabular-nums">
                                   {t.progress || 0}%
+                                </td>
+                                <td className="py-1 px-2 border-r border-slate-200/60 text-center whitespace-nowrap text-[10.5px] text-slate-600">
+                                  {statusVi}
+                                </td>
+                                <td
+                                  className="py-1 px-2 border-r border-slate-200/60 max-w-[120px] truncate text-[10.5px] text-slate-500"
+                                  title={t.notes || ""}
+                                >
+                                  {t.notes || <span className="text-slate-300">—</span>}
                                 </td>
                                 <td className="py-1 px-1 text-center">
                                   <button

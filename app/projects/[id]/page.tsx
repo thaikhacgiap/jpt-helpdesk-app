@@ -3022,6 +3022,19 @@ export default function ProjectDetailPage() {
     setIsExportDropdownOpen(false);
 
     try {
+      const syncedForExcel = isTemplate
+        ? []
+        : syncPlanProgressHierarchy(currentPlanTasks).map((t, idx, arr) => {
+            const resolved = getResolvedTaskDates(arr, idx);
+            return {
+              ...t,
+              startDate: resolved.startDate,
+              endDate: resolved.endDate,
+              actualStartDate: resolved.actualStartDate,
+              actualEndDate: resolved.actualEndDate,
+            };
+          });
+
       const res = await fetch("/api/projects/export-plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3032,8 +3045,9 @@ export default function ProjectDetailPage() {
           manager: project.manager,
           startDate: project.startDate,
           endDate: project.endDate,
-          plan: isTemplate ? [] : syncPlanProgressHierarchy(currentPlanTasks),
+          plan: syncedForExcel,
           isTemplate,
+          includeWeekends: planIncludeWeekends,
         }),
       });
 
@@ -3080,8 +3094,8 @@ export default function ProjectDetailPage() {
       "Số ngày",
       "Bắt đầu kế hoạch",
       "Kết thúc kế hoạch",
-      "Thời gian bắt đầu thực tế",
-      "Thời gian kết thúc thực tế",
+      "Bắt đầu TT",
+      "Kết thúc TT",
       "Người thực hiện",
       "% Hoàn thành",
       "Trạng thái",
@@ -3299,10 +3313,11 @@ export default function ProjectDetailPage() {
 
         const rawIndex = getCellVal(row, ["stt", "no", "số thứ tự", "index", "taskindex", "so thu tu"]);
         const rawType = getCellVal(row, ["loại dòng", "loại", "phase", "giai đoạn", "isheader", "header", "loai dong", "loai", "level"]);
-        const rawStart = getCellVal(row, ["bắt đầu kế hoạch", "thời gian bắt đầu", "ngày bắt đầu", "bắt đầu", "start date", "startdate", "start", "ngay bat dau"]);
-        const rawEnd = getCellVal(row, ["kết thúc kế hoạch", "thời gian kết thúc", "ngày kết thúc", "kết thúc", "hạn chót", "end date", "enddate", "end", "deadline", "ngay ket thuc"]);
-        const rawActualStart = getCellVal(row, ["thời gian bắt đầu thực tế", "bắt đầu thực tế", "ngày bắt đầu thực tế", "actual start date", "actualstartdate", "actual start"]);
-        const rawActualEnd = getCellVal(row, ["thời gian kết thúc thực tế", "kết thúc thực tế", "ngày kết thúc thực tế", "actual end date", "actualenddate", "actual end"]);
+        const rawDuration = getCellVal(row, ["số ngày", "so ngay", "duration", "days", "ngày"]);
+        const rawStart = getCellVal(row, ["bắt đầu kế hoạch", "bat dau ke hoach", "thời gian bắt đầu", "ngày bắt đầu", "bắt đầu", "start date", "startdate", "start", "ngay bat dau"]);
+        const rawEnd = getCellVal(row, ["kết thúc kế hoạch", "ket thuc ke hoach", "thời gian kết thúc", "ngày kết thúc", "kết thúc", "hạn chót", "end date", "enddate", "end", "deadline", "ngay ket thuc"]);
+        const rawActualStart = getCellVal(row, ["bắt đầu tt", "bat dau tt", "thời gian bắt đầu tt", "thời gian bắt đầu thực tế", "bắt đầu thực tế", "ngày bắt đầu thực tế", "actual start date", "actualstartdate", "actual start"]);
+        const rawActualEnd = getCellVal(row, ["kết thúc tt", "ket thuc tt", "thời gian kết thúc tt", "thời gian kết thúc thực tế", "kết thúc thực tế", "ngày kết thúc thực tế", "actual end date", "actualenddate", "actual end"]);
         const assignee = getCellVal(row, ["người thực hiện", "phụ trách", "nhân sự", "assignee", "assigned to", "owner", "nguoi thuc hien"]);
         const rawProgress = getCellVal(row, ["% hoàn thành", "tiến độ", "% tiến độ", "phần trăm", "progress", "%", "% hoan thanh", "tien do"]);
         const rawStatus = getCellVal(row, ["trạng thái", "status", "tình trạng", "trang thai"]);
@@ -3382,13 +3397,22 @@ export default function ProjectDetailPage() {
           status = "In Progress";
         }
 
+        const importedStart = normalizeDateInput(rawStart);
+        let importedEnd = normalizeDateInput(rawEnd);
+        if (importedStart && !importedEnd && rawDuration) {
+          const parsedDays = parseInt(rawDuration.replace(/[^\d]/g, ""), 10);
+          if (!isNaN(parsedDays) && parsedDays >= 1) {
+            importedEnd = addPlanDaysIso(importedStart, parsedDays, 1);
+          }
+        }
+
         parsedTasks.push({
           id: `imported-task-${idx}-${Date.now()}`,
           title: cleanTitle,
           phase: isHeader ? cleanTitle : currentPhaseTitle,
           assignee: isHeader ? "" : assignee,
-          startDate: normalizeDateInput(rawStart),
-          endDate: normalizeDateInput(rawEnd),
+          startDate: importedStart,
+          endDate: importedEnd,
           actualStartDate: normalizeDateInput(rawActualStart),
           actualEndDate: normalizeDateInput(rawActualEnd),
           status,
@@ -5609,7 +5633,7 @@ export default function ProjectDetailPage() {
                     >
                       <div className="flex items-center justify-center gap-1">
                         {isColFrozen("actualStartDate") && <Lock size={11} className="text-amber-300 shrink-0" />}
-                        <span>Thời gian bắt đầu TT</span>
+                        <span>Bắt đầu TT</span>
                       </div>
                       {renderColResizeHandle("actualStartDate")}
                     </th>
@@ -5636,7 +5660,7 @@ export default function ProjectDetailPage() {
                     >
                       <div className="flex items-center justify-center gap-1">
                         {isColFrozen("actualEndDate") && <Lock size={11} className="text-amber-300 shrink-0" />}
-                        <span>Thời gian kết thúc TT</span>
+                        <span>Kết thúc TT</span>
                       </div>
                       {renderColResizeHandle("actualEndDate")}
                     </th>

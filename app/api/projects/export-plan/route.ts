@@ -9,7 +9,7 @@ interface TaskItem {
   title: string;
   phase?: string;
   isHeader?: boolean;
-  level?: "phase" | "main" | "sub";
+  level?: "phase" | "main" | "sub" | "child";
   startDate?: string;
   endDate?: string;
   actualStartDate?: string;
@@ -29,13 +29,60 @@ const statusMapToVi: Record<string, string> = {
   "Hoàn thành": "Hoàn thành",
 };
 
+function normalizeIsoDate(dateStr?: string): string {
+  if (!dateStr) return "";
+  const s = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const dmy = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  return "";
+}
+
 function formatDisplayDate(dateStr?: string): string {
   if (!dateStr) return "";
-  const parts = dateStr.split("-");
-  if (parts.length === 3) {
+  const iso = normalizeIsoDate(dateStr);
+  if (iso) {
+    const parts = iso.split("-");
     return `${parts[2]}/${parts[1]}/${parts[0]}`;
   }
   return dateStr;
+}
+
+function isWeekendDate(dateStr?: string): boolean {
+  const iso = normalizeIsoDate(dateStr);
+  if (!iso) return false;
+  const d = new Date(`${iso}T00:00:00`);
+  if (isNaN(d.getTime())) return false;
+  const dow = d.getDay();
+  return dow === 0 || dow === 6;
+}
+
+function computeDurationDays(
+  startStr?: string,
+  endStr?: string,
+  includeWeekends: boolean = false
+): number | "" {
+  const sIso = normalizeIsoDate(startStr);
+  const eIso = normalizeIsoDate(endStr);
+  if (!sIso || !eIso) return "";
+  const s = new Date(`${sIso}T00:00:00`);
+  const e = new Date(`${eIso}T00:00:00`);
+  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e.getTime() < s.getTime()) return "";
+
+  if (includeWeekends) {
+    return Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+  }
+
+  let workdays = 0;
+  let calendarDays = 0;
+  const cursor = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  while (cursor.getTime() <= e.getTime()) {
+    calendarDays++;
+    const dow = cursor.getDay();
+    if (dow !== 0 && dow !== 6) workdays++;
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return workdays > 0 ? workdays : calendarDays;
 }
 
 function resolveTaskLevel(task: TaskItem): "Phase" | "Main task" | "Sub task" | "Child task" {
@@ -65,6 +112,7 @@ export async function POST(req: NextRequest) {
       endDate = "",
       plan = [],
       isTemplate = false,
+      includeWeekends = false,
     } = body;
 
     const workbook = new ExcelJS.Workbook();
@@ -75,8 +123,8 @@ export async function POST(req: NextRequest) {
       views: [{ showGridLines: true }],
     });
 
-    // 1. Title Banner
-    sheet.mergeCells("A1:J1");
+    // 1. Title Banner (11 columns: A1:K1)
+    sheet.mergeCells("A1:K1");
     const titleCell = sheet.getCell("A1");
     titleCell.value = isTemplate
       ? `MẪU KẾ HOẠCH DỰ ÁN (PHASE - MAIN TASK - SUB TASK)`
@@ -90,11 +138,11 @@ export async function POST(req: NextRequest) {
     titleCell.alignment = { vertical: "middle", horizontal: "center" };
     sheet.getRow(1).height = 36;
 
-    // 2. Project Metadata Banner
-    sheet.mergeCells("A2:J2");
+    // 2. Project Metadata Banner (11 columns: A2:K2)
+    sheet.mergeCells("A2:K2");
     const subTitle = sheet.getCell("A2");
     subTitle.value = isTemplate
-      ? `Hướng dẫn: Đánh số STT phân cấp: 1 (Phase / Giai đoạn), 1.1 (Công việc chính), 1.1.1 (Công việc con).`
+      ? `Hướng dẫn: Đánh số STT phân cấp: 1 (Phase), 1.1 (Main task), 1.1.1 (Sub task). Cột Số ngày tính theo ${includeWeekends ? "ngày lịch (gồm T7/CN)" : "ngày làm việc (trừ T7/CN)"}.`
       : `Khách hàng: ${customer || "—"} | PM: ${manager || "—"} | Thời gian: ${formatDisplayDate(startDate)} - ${formatDisplayDate(endDate)}`;
     subTitle.font = { name: "Arial", size: 9.5, italic: true, color: { argb: "FF334155" } };
     subTitle.fill = {
@@ -108,14 +156,15 @@ export async function POST(req: NextRequest) {
     // Blank row 3
     sheet.getRow(3).height = 8;
 
-    // 3. Table Headers (Row 4)
+    // 3. Table Headers (Row 4 — exact 11 columns matching M-Plan / S-Plan table)
     const headers = [
       "STT",
       "Công việc",
-      "Thời gian bắt đầu",
-      "Thời gian kết thúc",
-      "Thời gian bắt đầu thực tế",
-      "Thời gian kết thúc thực tế",
+      "Số ngày",
+      "Bắt đầu kế hoạch",
+      "Kết thúc kế hoạch",
+      "Bắt đầu TT",
+      "Kết thúc TT",
       "Người thực hiện",
       "% Hoàn thành",
       "Trạng thái",
@@ -165,9 +214,9 @@ export async function POST(req: NextRequest) {
           level: "main",
           isHeader: false,
           startDate: "2026-10-01",
-          endDate: "2026-10-04",
+          endDate: "2026-10-05",
           actualStartDate: "2026-10-01",
-          actualEndDate: "2026-10-04",
+          actualEndDate: "2026-10-05",
           assignee: "Nguyễn Văn A",
           progress: 100,
           status: "Completed",
@@ -192,10 +241,10 @@ export async function POST(req: NextRequest) {
           title: "Khảo sát hạ tầng mạng và server phòng máy",
           level: "sub",
           isHeader: false,
-          startDate: "2026-10-03",
-          endDate: "2026-10-04",
-          actualStartDate: "2026-10-03",
-          actualEndDate: "2026-10-04",
+          startDate: "2026-10-05",
+          endDate: "2026-10-05",
+          actualStartDate: "2026-10-05",
+          actualEndDate: "2026-10-05",
           assignee: "Trần Thị B",
           progress: 100,
           status: "Completed",
@@ -206,9 +255,9 @@ export async function POST(req: NextRequest) {
           title: "Lập hồ sơ thiết kế chi tiết & Kế hoạch triển khai",
           level: "main",
           isHeader: false,
-          startDate: "2026-10-05",
+          startDate: "2026-10-06",
           endDate: "2026-10-07",
-          actualStartDate: "2026-10-05",
+          actualStartDate: "2026-10-06",
           actualEndDate: "2026-10-07",
           assignee: "Nguyễn Văn A",
           progress: 100,
@@ -222,7 +271,7 @@ export async function POST(req: NextRequest) {
           level: "phase",
           isHeader: true,
           startDate: "2026-10-08",
-          endDate: "2026-10-25",
+          endDate: "2026-10-23",
           progress: 40,
           status: "In Progress",
           notes: "Giai đoạn cài đặt chính",
@@ -233,7 +282,7 @@ export async function POST(req: NextRequest) {
           level: "main",
           isHeader: false,
           startDate: "2026-10-08",
-          endDate: "2026-10-18",
+          endDate: "2026-10-16",
           actualStartDate: "2026-10-08",
           assignee: "Lê Văn C",
           progress: 75,
@@ -260,7 +309,7 @@ export async function POST(req: NextRequest) {
           level: "sub",
           isHeader: false,
           startDate: "2026-10-13",
-          endDate: "2026-10-18",
+          endDate: "2026-10-16",
           actualStartDate: "2026-10-13",
           assignee: "Lê Văn C",
           progress: 50,
@@ -273,7 +322,7 @@ export async function POST(req: NextRequest) {
           level: "main",
           isHeader: false,
           startDate: "2026-10-19",
-          endDate: "2026-10-25",
+          endDate: "2026-10-23",
           assignee: "Nguyễn Văn A",
           progress: 0,
           status: "Todo",
@@ -285,7 +334,7 @@ export async function POST(req: NextRequest) {
           level: "sub",
           isHeader: false,
           startDate: "2026-10-19",
-          endDate: "2026-10-22",
+          endDate: "2026-10-21",
           assignee: "Nguyễn Văn A",
           progress: 0,
           status: "Todo",
@@ -296,8 +345,8 @@ export async function POST(req: NextRequest) {
           title: "Kiểm thử thu thập log và cảnh báo thời gian thực",
           level: "sub",
           isHeader: false,
-          startDate: "2026-10-23",
-          endDate: "2026-10-25",
+          startDate: "2026-10-22",
+          endDate: "2026-10-23",
           assignee: "Trần Thị B",
           progress: 0,
           status: "Todo",
@@ -310,7 +359,7 @@ export async function POST(req: NextRequest) {
           level: "phase",
           isHeader: true,
           startDate: "2026-10-26",
-          endDate: "2026-10-31",
+          endDate: "2026-10-30",
           progress: 0,
           status: "Todo",
           notes: "Giai đoạn bàn giao",
@@ -357,7 +406,7 @@ export async function POST(req: NextRequest) {
           level: "main",
           isHeader: false,
           startDate: "2026-10-29",
-          endDate: "2026-10-31",
+          endDate: "2026-10-30",
           assignee: "John D.",
           progress: 0,
           status: "Todo",
@@ -378,6 +427,7 @@ export async function POST(req: NextRequest) {
       const row = sheet.getRow(currentRowIdx);
       const viStatus = statusMapToVi[task.status || "Todo"] || task.status || "Chưa thực hiện";
       const progressNum = typeof task.progress === "number" ? task.progress : 0;
+      const durationDays = computeDurationDays(task.startDate, task.endDate, Boolean(includeWeekends));
 
       // Prefix indentation for title in Excel
       let displayTitle = task.title || "";
@@ -392,6 +442,7 @@ export async function POST(req: NextRequest) {
       row.values = [
         task.taskIndex || (isPhase ? `${i + 1}` : `${i + 1}.1`),
         displayTitle,
+        durationDays,
         formatDisplayDate(task.startDate),
         formatDisplayDate(task.endDate),
         formatDisplayDate(task.actualStartDate),
@@ -405,13 +456,29 @@ export async function POST(req: NextRequest) {
       // Row heights by level
       row.height = isPhase ? 26 : (isMain ? 23 : 21);
 
+      const weekendByCol: Record<number, boolean> = {
+        4: isWeekendDate(task.startDate),
+        5: isWeekendDate(task.endDate),
+        6: isWeekendDate(task.actualStartDate),
+        7: isWeekendDate(task.actualEndDate),
+      };
+
       // Styling per cell
       row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        const isWkCol = Boolean(weekendByCol[colNumber]);
         cell.font = {
           name: "Arial",
           size: isPhase ? 10 : 9.5,
-          bold: isPhase || isMain,
-          color: { argb: isPhase ? "FF0F172A" : (isMain ? "FF1E293B" : "FF475569") },
+          bold: isWkCol || isPhase || isMain,
+          color: {
+            argb: isWkCol
+              ? "FFB91C1C" // Bold Red-700 for Saturday/Sunday
+              : isPhase
+              ? "FF0F172A"
+              : isMain
+              ? "FF1E293B"
+              : "FF475569",
+          },
         };
 
         if (isPhase) {
@@ -444,19 +511,19 @@ export async function POST(req: NextRequest) {
           right: { style: "thin", color: { argb: "FFE2E8F0" } },
         };
 
-        // Alignments (10 columns: 1=STT, 2=Công việc, 3=Bắt đầu, 4=Kết thúc, 5=Bắt đầu TT, 6=Kết thúc TT, 7=Người TH, 8=% Hoàn thành, 9=Trạng thái, 10=Ghi chú)
+        // Alignments (11 columns: 1=STT, 2=Công việc, 3=Số ngày, 4=Bắt đầu KH, 5=Kết thúc KH, 6=Bắt đầu TT, 7=Kết thúc TT, 8=Người TH, 9=% Hoàn thành, 10=Trạng thái, 11=Ghi chú)
         if (colNumber === 1) {
           cell.alignment = { vertical: "middle", horizontal: "center" };
         } else if (colNumber === 2) {
           cell.alignment = { vertical: "middle", horizontal: "left" };
-        } else if (colNumber >= 3 && colNumber <= 6) {
+        } else if (colNumber >= 3 && colNumber <= 7) {
           cell.alignment = { vertical: "middle", horizontal: "center" };
-        } else if (colNumber === 7 || colNumber === 10) {
+        } else if (colNumber === 8 || colNumber === 11) {
           cell.alignment = { vertical: "middle", horizontal: "left" };
-        } else if (colNumber === 8) {
+        } else if (colNumber === 9) {
           cell.alignment = { vertical: "middle", horizontal: "center" };
           cell.numFmt = '0"%"';
-        } else if (colNumber === 9) {
+        } else if (colNumber === 10) {
           cell.alignment = { vertical: "middle", horizontal: "center" };
         }
       });
@@ -464,14 +531,15 @@ export async function POST(req: NextRequest) {
       currentRowIdx++;
     }
 
-    // Column widths
+    // Column widths (11 columns)
     sheet.columns = [
-      { key: "index", width: 12 },
-      { key: "title", width: 50 },
+      { key: "index", width: 10 },
+      { key: "title", width: 48 },
+      { key: "duration", width: 11 },
       { key: "start", width: 18 },
       { key: "end", width: 18 },
-      { key: "actStart", width: 22 },
-      { key: "actEnd", width: 22 },
+      { key: "actStart", width: 16 },
+      { key: "actEnd", width: 16 },
       { key: "assignee", width: 22 },
       { key: "progress", width: 14 },
       { key: "status", width: 18 },
